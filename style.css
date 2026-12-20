@@ -92,3 +92,4 @@ h1{font-weight:600}
 .lvc.l0{background:#2E7D32}.lvc.l1{background:#1565C0}.lvc.l2{background:#B85C00}.lvc.l3{background:#6A1B9A}
 .lvbar{display:flex;width:90px;height:8px;border-radius:4px;overflow:hidden;background:var(--ln);flex:none}
 .lvbar i{display:block;height:8px}.b0{background:#2E7D32}.b1{background:#1565C0}.b2{background:#E08A1E}.b3{background:#8E24AA}.b4{background:#9AA3B0}
+.s.rd{background:var(--hl);border-radius:10px}

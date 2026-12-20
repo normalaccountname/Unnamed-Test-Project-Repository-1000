@@ -108,17 +108,60 @@ async function tr(s) {
 }
 let VOICES = [];
 if (window.speechSynthesis) { const lv = () => { VOICES = speechSynthesis.getVoices() || []; }; lv(); speechSynthesis.onvoiceschanged = lv; }
-const toast = m => { let t = $('#toast'); if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.append(t); } t.textContent = m; t.hidden = false; clearTimeout(t.h); t.h = setTimeout(() => { t.hidden = true; }, 4500); };
-const say = t => {
-  const ss = window.speechSynthesis; if (!ss || !window.SpeechSynthesisUtterance) { toast('Audio is not supported in this browser.'); return; }
+const toast = m => { let t = $('#toast'); if (!t) { t = document.createElement('div'); t.id = 'toast'; document.body.append(t); } t.textContent = m; t.hidden = false; clearTimeout(t.h); t.h = setTimeout(() => { t.hidden = true; }, 5000); };
+const aud = () => Object.assign({ mode: 'auto', rate: 0.9, auto: false, bad: false }, LS.get('aud', {}));   // audio settings are per device and not synced
+const setAud = p => LS.set('aud', Object.assign(aud(), p));
+const SILENT = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+let AU = null, curAudio = null;
+const unlockAudio = () => { if (AU) return; AU = new Audio(); AU.src = SILENT; const p = AU.play(); if (p && p.catch) p.catch(() => {}); };   // a tap lets Safari play audio later
+['click', 'touchend'].forEach(ev => document.addEventListener(ev, unlockAudio, { once: true, capture: true }));
+const cutText = t => { const out = []; let cur = ''; for (const p of t.split(/(?<=[，。！？；、,.!?;])/)) { if (cur && (cur + p).length > 150) { out.push(cur); cur = p; } else cur += p; } if (cur) out.push(cur); return out.length ? out : [t]; };
+const ttsUrls = c => ['https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=zh-CN&q=' + encodeURIComponent(c), 'https://fanyi.baidu.com/gettts?lan=zh&spd=5&source=web&text=' + encodeURIComponent(c)];
+function playOnline(text, rate, done) {
+  if (!AU) AU = new Audio();
+  const chunks = cutText(text); let i = 0, dead = false;
+  const next = () => { if (dead) return; if (i >= chunks.length) { done(false); return; } attempt(0); };
+  const attempt = k => {
+    const u = ttsUrls(chunks[i]); let used = false; if (k >= u.length) { toast('Online audio could not be loaded. Check your connection.'); done(true); return; }
+    const fail = () => { if (used || dead) return; used = true; attempt(k + 1); };
+    AU.onended = () => { if (dead) return; i++; next(); }; AU.onerror = fail; AU.src = u[k]; AU.playbackRate = rate;
+    const p = AU.play(); if (p && p.catch) p.catch(fail);
+  };
+  next();
+  return () => { dead = true; AU.onended = AU.onerror = null; AU.pause(); };
+}
+function playDevice(text, rate, done) {
+  const ss = window.speechSynthesis; if (!ss || !window.SpeechSynthesisUtterance) return null;
   VOICES = ss.getVoices() || VOICES;
   const v = VOICES.find(x => /^zh[-_]CN/i.test(x.lang)) || VOICES.find(x => /^zh/i.test(x.lang));
-  if (VOICES.length && !v) { toast('No Chinese voice on this device. On iPhone: Settings > Accessibility > Spoken Content > Voices > Chinese.'); return; }
-  const u = new SpeechSynthesisUtterance(t); u.lang = 'zh-CN'; u.rate = 0.9; if (v) u.voice = v;
-  window._utt = u;                       // keep a reference: Safari can drop an utterance that gets garbage collected
+  if (VOICES.length && !v) return null;
+  const u = new SpeechSynthesisUtterance(text); u.lang = 'zh-CN'; u.rate = rate; if (v) u.voice = v;
+  window._utt = u;                         // keep a reference: Safari can drop an utterance that gets garbage collected
+  let started = false, ended = false;
+  u.onstart = () => { started = true; };
+  u.onend = () => { if (ended) return; ended = true; done(false); };
+  u.onerror = () => { if (ended) return; ended = true; done(true); };
   if (ss.speaking || ss.pending) ss.cancel();
   ss.resume(); ss.speak(u);
-};
+  return { stop: () => { ended = true; try { ss.cancel(); } catch (e) {} }, started: () => started, ended: () => ended };
+}
+function stopAudio() {
+  const c = curAudio; curAudio = null; if (c && c.stopFn) c.stopFn();
+  if (window.speechSynthesis) { try { speechSynthesis.cancel(); } catch (e) {} }
+  if (V && V.audioStopped) V.audioStopped();
+}
+function speak(text, o = {}) {
+  stopAudio(); const A = aud(), rate = o.rate || A.rate, ctl = { stopFn: null }; curAudio = ctl;
+  const finish = err => { if (curAudio === ctl) curAudio = null; if (o.onend) o.onend(err); };
+  const online = () => { ctl.stopFn = playOnline(text, rate, finish); };
+  if (A.mode === 'online' || (A.mode === 'auto' && A.bad)) { online(); return ctl; }
+  const d = playDevice(text, rate, finish);
+  if (!d) { if (A.mode === 'device') { toast('No Chinese voice found on this device. Try the Online voice in Settings.'); finish(true); } else online(); return ctl; }
+  ctl.stopFn = d.stop;
+  if (A.mode === 'auto') setTimeout(() => { if (curAudio === ctl && !d.started() && !d.ended()) { d.stop(); setAud({ bad: true }); toast('This device stayed silent, so audio now uses the online voice.'); online(); } }, 1800);
+  return ctl;
+}
+const say = t => speak(t);
 function save(w, sent) {
   if (deck[w]) { delete deck[w]; tomb['d:' + w] = Date.now(); persist(); return false; }
   const e = best(w); if (!e) return false;
@@ -207,7 +250,7 @@ let tab = '', V = {};
 function go(t) {
   t = TABS.map(x => x.toLowerCase()).includes(t) ? t : 'library';
   if (location.hash.slice(1) !== t) location.hash = t;
-  tab = t; V = {}; $('#app').onclick = null; $('#app').onchange = null; document.body.classList.remove('sheet');
+  stopAudio(); tab = t; V = {}; $('#app').onclick = null; $('#app').onchange = null; document.body.classList.remove('sheet');
   $$('#nav a').forEach(a => a.setAttribute('aria-current', a.dataset.t === t ? 'page' : 'false'));
   ({ library: vLib, read: vRead, dictionary: vDict, flashcards: vCards, translate: vTrans, settings: vSet })[t]();
 }
@@ -231,7 +274,7 @@ function vRead() {
   }
   const mr = () => (A.read ? 'Read ✓ (tap to undo)' : 'Mark as read'); let SENT = [], cur = null;
   $('#app').innerHTML = `<div class="bar"><button id="bk">← Library</button><b>${esc(A.zh ? A.zh + ' · ' + A.title : A.title)}</b><span class="badge">${esc(A.cat)}</span>${A.url ? `<a href="${esc(A.url)}" target="_blank" rel="noopener">Original: ${esc(A.src || 'source')}</a>` : ''}${A.lic ? `<span class="mut">(${esc(A.lic)})</span>` : ''}<button class="t" id="et">${A.src ? 'Add full text' : 'Edit text'}</button></div>
-  <div class="stick"><div class="bar tg"><button class="t" id="tp" aria-pressed="${cfg.py}">Pinyin <kbd>P</kbd></button><button class="t" id="tt" aria-pressed="${cfg.trad}">繁體 <kbd>T</kbd></button><span class="mut" id="st"></span></div><div id="panels"></div></div>
+  <div class="stick"><div class="bar tg"><button class="t" id="tp" aria-pressed="${cfg.py}">Pinyin <kbd>P</kbd></button><button class="t" id="tt" aria-pressed="${cfg.trad}">繁體 <kbd>T</kbd></button><button class="p" id="lp">▶ Listen <kbd>L</kbd></button><select id="lr" aria-label="Listening speed">${[[0.7, 'Slow'], [0.9, 'Normal'], [1.1, 'Fast']].map(([v, n]) => `<option value="${v}"${aud().rate === v ? ' selected' : ''}>${n}</option>`).join('')}</select><span class="mut" id="st"></span></div><div id="panels"></div></div>
   <div class="card" id="ed" hidden style="margin:8px 0"><p class="mut" style="margin-top:0">${A.url ? `Open <a href="${esc(A.url)}" target="_blank" rel="noopener">the original</a>, copy the article text, and paste it below the summary. ` : ''}Whatever you paste here is saved with this article.</p><textarea id="ex" rows="10" aria-label="Article text" spellcheck="false"></textarea><div class="bar"><button class="p" id="sx">Save text</button><button id="cx">Cancel</button></div></div>
   <div class="card" id="lvcard" hidden style="max-width:820px;margin:8px auto"></div>
   <article id="art" class="art"></article>
@@ -262,6 +305,18 @@ function vRead() {
     cur = { w, i, e: best(w), en: '' }; panels(); mark();
     const en = await tr(SENT[i]); if (cur && cur.i === i) { cur.en = en; const el = $('#sen'); if (el) el.textContent = en; }
   }
+  let pl = null; const lp = $('#lp');
+  const label = on => { lp.innerHTML = on ? '⏸ Pause <kbd>L</kbd>' : '▶ Listen <kbd>L</kbd>'; };
+  const clearRd = () => $$('.rd').forEach(x => x.classList.remove('rd'));
+  V.audioStopped = () => { if (pl) pl.on = false; label(false); };
+  const playFrom = i => {
+    if (i >= SENT.length) { pl = null; clearRd(); label(false); return; }
+    clearRd(); const el = $(`#art .s[data-i="${i}"]`); if (el) { el.classList.add('rd'); el.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+    speak(SENT[i], { onend: err => { if (!pl || !pl.on || pl.i !== i) return; if (err) { pl.on = false; label(false); return; } playFrom(i + 1); } });
+    pl = { i, on: true }; label(true);
+  };
+  lp.onclick = () => { if (pl && pl.on) stopAudio(); else playFrom(pl ? pl.i : (cur ? cur.i : 0)); };
+  $('#lr').onchange = e => { setAud({ rate: +e.target.value }); };
   $('#bk').onclick = () => go('library');
   $('#et').onclick = () => { const e = $('#ed'); e.hidden = !e.hidden; if (!e.hidden) { $('#ex').value = A.text; $('#ex').focus(); } };
   $('#cx').onclick = () => { $('#ed').hidden = true; };
@@ -275,7 +330,7 @@ function vRead() {
     if (sv) { save(sv.dataset.save, SENT[cur.i]); panels(); $$(`#art ruby[data-w="${sv.dataset.save}"]`).forEach(x => x.classList.toggle('sv', !!deck[sv.dataset.save])); }
     if (cl_) { cur = null; panels(); $$('.sel,.ss').forEach(x => x.classList.remove('sel', 'ss')); }
   };
-  V.key = e => { if (e.key === 'p') $('#tp').click(); else if (e.key === 't') $('#tt').click(); else if (e.key === 'Escape') $('[data-close]') && $('[data-close]').click(); };
+  V.key = e => { if (e.key === 'p') $('#tp').click(); else if (e.key === 't') $('#tt').click(); else if (e.key === 'l') lp.click(); else if (e.key === 'Escape') $('[data-close]') && $('[data-close]').click(); };
   draw();
 }
 
@@ -387,18 +442,19 @@ function vCards() {
   }
   async function review() {
     await ready; const q = due(); let i = 0, flip = false, sT = false, sS = false;
+    const auto = () => { if (flip && aud().auto && q[i]) say(q[i].w); };
     const draw = () => {
       if (i >= q.length) { home(); return; }
       const c = q[i], e = best(c.w) || { p: c.p, d: c.d, h: c.h, s: c.w, t: c.t }, front = cfg.front === 'trad' ? c.t : c.w, other = cfg.front === 'trad' ? c.w : c.t;
       const ivs = [fmt(0), fmt(nextIv(c))];
       $('#app').innerHTML = `<div class="bar"><button id="end" aria-label="End session">✕</button><span class="mut">Card ${i + 1} of ${q.length}</span></div>
       <div class="card fc" id="card"><div style="width:100%;display:flex;justify-content:space-between">${c.h ? `<span class="badge">${hsk(c)}</span>` : '<span></span>'}<span class="mut">Review</span></div>
-      <div class="zh big">${front}</div>
-      ${flip ? `<div style="font-size:1.6rem">${esc(c.p)}</div><div style="width:100%;text-align:left"><ol class="m">${senses(c).map(x => `<li>${esc(x)}</li>`).join('')}</ol></div>${other !== front ? `<div class="zh mut" style="font-size:1.6rem">${other}</div>` : ''}${c.sent ? `<div class="art" style="font-size:1.2rem;line-height:2.4;text-align:left">${rb(c.sent, false)}</div>` : ''}`
-        : `${sT ? `<div class="zh" style="font-size:2.2rem">${other}</div>` : '<button id="bt" class="t">Show ' + (cfg.front === 'trad' ? 'simplified' : 'traditional') + ' <kbd>T</kbd></button>'}${c.sent ? (sS ? `<div class="art" style="font-size:1.2rem;line-height:2.4;text-align:left">${rb(c.sent, false)}</div>` : '<button id="bs" class="t">Show in a sentence <kbd>S</kbd></button>') : ''}<span class="mut" style="margin-top:auto">Space to flip</span>`}</div>
+      <div class="zh big">${front}</div><button data-say="${esc(c.w)}" aria-label="Play word">Play</button>
+      ${flip ? `<div style="font-size:1.6rem">${esc(c.p)}</div><div style="width:100%;text-align:left"><ol class="m">${senses(c).map(x => `<li>${esc(x)}</li>`).join('')}</ol></div>${other !== front ? `<div class="zh mut" style="font-size:1.6rem">${other}</div>` : ''}${c.sent ? `<div class="art" style="font-size:1.2rem;line-height:2.4;text-align:left">${rb(c.sent, false)}</div><button data-say="${esc(c.sent)}" aria-label="Play sentence">Play sentence</button>` : ''}`
+        : `${sT ? `<div class="zh" style="font-size:2.2rem">${other}</div>` : '<button id="bt" class="t">Show ' + (cfg.front === 'trad' ? 'simplified' : 'traditional') + ' <kbd>T</kbd></button>'}${c.sent ? (sS ? `<div class="art" style="font-size:1.2rem;line-height:2.4;text-align:left">${rb(c.sent, false)}</div><button data-say="${esc(c.sent)}" aria-label="Play sentence">Play sentence</button>` : '<button id="bs" class="t">Show in a sentence <kbd>S</kbd></button>') : ''}<span class="mut" style="margin-top:auto">Space to flip</span>`}</div>
       ${flip ? `<div class="bar" style="justify-content:center"><button class="bad" data-g="0">Forgot · ${ivs[0]} <kbd>1</kbd></button><button class="p" data-g="1">Understood · ${ivs[1]} <kbd>2</kbd></button></div>` : '<div class="bar" style="justify-content:center"><button id="fl" class="p">Flip card</button></div>'}`;
       $('#end').onclick = home; if ($('#bt')) $('#bt').onclick = () => { sT = true; draw(); }; if ($('#bs')) $('#bs').onclick = () => { sS = true; draw(); };
-      if ($('#fl')) $('#fl').onclick = () => { flip = true; draw(); }; $('#card').onclick = e => { if (!e.target.closest('button')) { flip = !flip; draw(); } };
+      if ($('#fl')) $('#fl').onclick = () => { flip = true; draw(); auto(); }; $('#card').onclick = e => { if (!e.target.closest('button')) { flip = !flip; draw(); auto(); } };
       $$('[data-g]').forEach(b => b.onclick = () => grade(+b.dataset.g));
     };
     const grade = g => {
@@ -406,7 +462,7 @@ function vCards() {
       if (g) { c.iv = nextIv(c); c.reps++; c.due = Date.now() + c.iv * 864e5; } else { c.reps = 0; c.iv = 0; c.due = Date.now() + 6e5; }
       c.mod = Date.now(); log[today] = (log[today] || 0) + 1; persist(); i++; flip = sT = sS = false; draw();
     };
-    V.key = e => { if (e.key === ' ') { e.preventDefault(); flip = !flip; draw(); } else if (flip && e.key === '1') grade(0); else if (flip && e.key === '2') grade(1);
+    V.key = e => { if (e.key === ' ') { e.preventDefault(); flip = !flip; draw(); auto(); } else if (flip && e.key === '1') grade(0); else if (flip && e.key === '2') grade(1);
                    else if (e.key === 't' && !flip) { sT = true; draw(); } else if (e.key === 's' && !flip) { sS = true; draw(); } };
     draw();
   }
@@ -444,6 +500,9 @@ function vSet() {
   <p class="lab">Theme</p><div class="bar">${['auto', 'light', 'dark'].map(t => `<button class="t" data-th="${t}" aria-pressed="${cfg.theme === t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div>
   <p class="lab">Accent colour</p><div class="bar">${ACC.map((a, i) => `<button class="sw" data-ac="${i}" aria-label="${a[0]}" aria-pressed="${cfg.accent === i}" style="background:${a[1]};border:3px solid ${cfg.accent === i ? 'var(--ink)' : 'transparent'}"></button>`).join('')}</div>
   <p class="lab">Flashcard front shows</p><div class="bar"><button class="t" data-fr="simp" aria-pressed="${cfg.front === 'simp'}">Simplified</button><button class="t" data-fr="trad" aria-pressed="${cfg.front === 'trad'}">Traditional</button></div>
+  <p class="lab">Audio</p><div class="bar">${[['auto', 'Auto'], ['device', 'Device voice'], ['online', 'Online voice']].map(([k, n]) => `<button class="t" data-au="${k}" aria-pressed="${aud().mode === k}">${n}</button>`).join('')}</div>
+  <div class="bar">${[[0.7, 'Slow'], [0.9, 'Normal'], [1.1, 'Fast']].map(([v, n]) => `<button class="t" data-rate="${v}" aria-pressed="${aud().rate === v}">${n}</button>`).join('')}<button class="t" data-auto aria-pressed="${aud().auto}">Play word when a card is flipped</button><button id="ta">Test audio</button></div>
+  <p class="mut">Auto uses your device's Chinese voice and switches to the online voice if the device stays silent (this happens on some iPhones). The online voice needs an internet connection. These choices apply to this device only.</p>
   <p class="lab">Backup</p><div class="bar"><button id="ex">Export deck</button><label class="mut">Import <input type="file" id="im" accept=".json"></label></div>
   <p class="mut">Your deck is stored in this browser. Export a backup now and then, and to move it to another device.</p>
   <p class="mut">Dictionary: CC-CEDICT (CC BY-SA 4.0). HSK levels: complete-hsk-vocabulary (MIT).</p></div>
@@ -452,6 +511,9 @@ function vSet() {
   ${st.token ? '<p>Connected to GitHub.</p>' : '<div class="bar"><input id="tk" type="password" class="inp" placeholder="GitHub token (starts with ghp_)" autocomplete="off" aria-label="GitHub token"><button class="p" id="sv">Connect and sync</button></div>'}
   <div class="bar">${st.token ? '<button class="p" id="sn">Sync now</button><button id="dc">Disconnect</button>' : ''}<span class="mut" id="ss">${st.token ? (st.at ? 'Last sync ' + new Date(st.at).toLocaleString() : 'Not synced yet') : ''}</span></div></div>`;
   $('#app').onclick = e => {
+    const au = e.target.closest('[data-au],[data-rate],[data-auto]');
+    if (au) { if (au.dataset.au) setAud({ mode: au.dataset.au, bad: false }); if (au.dataset.rate) setAud({ rate: +au.dataset.rate }); if ('auto' in au.dataset) setAud({ auto: !aud().auto }); vSet(); return; }
+    if (e.target.closest('#ta')) { speak('你好，欢迎使用中文阅读器。'); return; }
     const t = e.target.closest('[data-th],[data-ac],[data-fr]'); if (!t) return;
     if (t.dataset.th) cfg.theme = t.dataset.th; if (t.dataset.ac) cfg.accent = +t.dataset.ac; if (t.dataset.fr) cfg.front = t.dataset.fr;
     cfg.at = Date.now(); persist(); applyCfg(); vSet();
