@@ -6,7 +6,7 @@ const LS = { get: (k, d) => { try { const v = localStorage.getItem(k); return v 
 const ACC = [['Teal', '#1F6F6B', '#6FC9C1'], ['Blue', '#2C5DC2', '#8AB4FF'], ['Purple', '#6B3FA0', '#B79CFF'],
              ['Rose', '#B83A72', '#F29BBE'], ['Orange', '#B24E19', '#F5A66B'], ['Graphite', '#3F4756', '#C5CCD8']];
 let cfg = Object.assign({ theme: 'auto', accent: 0, front: 'simp', py: true, trad: false }, LS.get('cfg', {}));
-let deck = LS.get('deck', {}), log = LS.get('log', {});
+let deck = LS.get('deck', {}), log = LS.get('log', {}), hdeck = LS.get('hdeck', {}), fcMode = 'mine', hLv = 1;   // hdeck: progress in the HSK sets, kept apart from the main deck
 const CATS = [['News', '#1B3A8C', '#2C5DC2'], ['Technology', '#0B5C5A', '#0F7773'], ['Business & Economy', '#9A4210', '#B24E19'], ['Science & Health', '#5B2C8E', '#7D45B8'],
               ['Culture & Lifestyle', '#9C2557', '#B83A72'], ['Sports', '#1B6B3A', '#2A8250'], ['Travel', '#9B2F2A', '#B9433B'], ['My texts', '#3F4756', '#586174']];
 const slug = n => n.toLowerCase().replace(/[^a-z]+/g, '-').replace(/-$/, '');
@@ -20,7 +20,7 @@ const SAMPLES = [
 SAMPLES.push({ id: 'zq', title: '郑钦文：从湖北走向世界的网球选手', cat: 'Sports', mine: true, read: false, added: 1, text: '郑钦文是一名来自中国湖北的网球选手。她从小练习网球，后来参加国际比赛，一步一步走上更大的赛场。\n2024年巴黎奥运会，郑钦文获得网球女子单打金牌。这是中国网球选手第一次获得奥运会女子单打金牌。她也在2024年澳大利亚网球公开赛打进女子单打决赛，是第二位进入网球大满贯女子单打决赛的中国选手。2026年，郑钦文在中国网球公开赛获得女子单打冠军，成为中国网球公开赛创办以来首位赢得女子单打冠军的本地选手。\n网球比赛需要速度、力量和耐心。郑钦文的发球很有力量，在比赛中也表现出不怕困难、努力坚持的一面。她的成绩让更多人开始关注网球，也让不少年轻人想试着打网球。\n比赛有胜有负，运动员也会遇到伤病和压力。郑钦文仍在继续参加比赛，努力提高自己的水平。她的经历说明，只要有目标，并愿意花时间练习，就有机会走得更远。' });
 let lib = LS.get('lib', null) || SAMPLES;
 let tomb = LS.get('tomb', {}), st = LS.get('sync', {}), syncing = false, syncTimer;
-const persist = () => { LS.set('cfg', cfg); LS.set('deck', deck); LS.set('log', log); LS.set('lib', lib); LS.set('tomb', tomb); if (!syncing) sched(); };
+const persist = () => { LS.set('cfg', cfg); LS.set('deck', deck); LS.set('log', log); LS.set('lib', lib); LS.set('tomb', tomb); LS.set('hdeck', hdeck); if (!syncing) sched(); };
 
 { // swap the old short samples / feed headlines for the new reading texts (deleted ones stay deleted)
   const gone = lib.filter(a => ['s1', 's2', 's3'].includes(a.id) || (a.id[0] === 'f' && a.url && a.text.split('\n').length <= 2));
@@ -50,6 +50,8 @@ const mark = (s, t) => { if (t >= 5) return s; let i = s.includes('a') ? s.index
   if (i < 0) for (let k = s.length - 1; k >= 0; k--) if ('aeiouü'.includes(s[k])) { i = k; break; } return i < 0 ? s : s.slice(0, i) + TN[s[i]][t - 1] + s.slice(i + 1); };
 const pyKey = q => { q = q.toLowerCase().replace(/u:|v/g, 'ü').replace(/[\s']/g, ''); const tonal = /[1-5āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ]/.test(q);
   return { tonal, key: /\d/.test(q) ? q.replace(/([a-zü]+)([1-5])/g, (m, s, t) => mark(s, +t)).replace(/\d/g, '') : q }; };
+let SENTX = null;   // optional data/sentences.json built by tools/build_sentences.py (Tatoeba, CC BY 2.0 FR)
+ready.then(() => fetch('data/sentences.json').then(r => (r.ok ? r : fetch('sentences.json'))).then(r => (r.ok ? r.json() : null)).catch(() => null)).then(j => { SENTX = j && typeof j === 'object' ? j : null; });
 const BAD = /^(surname|variant of|old variant|archaic|abbr\. for|erhua variant|Japanese variant|see )/i;
 const score = e => (e.h ? 0 : 100) + (BAD.test(e.d) ? 50 : 0) + (e.h ? e.f / 1e5 : 0);
 const toSimp = t => [...t].map(c => T1[c] || c).join('');   // lets traditional or mixed text use the simplified dictionary
@@ -162,10 +164,63 @@ function speak(text, o = {}) {
   return ctl;
 }
 const say = t => speak(t);
+/* ---------- FSRS scheduling (FSRS-4.5 formulas with the published default weights) ---------- */
+const FW = [0.4872, 1.4003, 3.7145, 13.8206, 5.1618, 1.2298, 0.8975, 0.031, 1.6474, 0.1367, 1.0461, 2.1072, 0.0793, 0.3246, 1.587, 0.2272, 2.8755];
+const FK = 19 / 81, DAY = 864e5, STEP = 6e5;                    // STEP: learning step of 10 minutes
+const fRet = (t, st) => Math.pow(1 + FK * t / st, -0.5);        // chance of remembering after t days with stability st
+const fClamp = d => Math.min(10, Math.max(1, d));
+const fD0 = g => fClamp(FW[4] - (g - 3) * FW[5]);
+const fDif = (d, g) => fClamp(FW[7] * fD0(4) + (1 - FW[7]) * (d - FW[6] * (g - 3)));
+const fSta = (d, st, r, g) => st * (1 + Math.exp(FW[8]) * (11 - d) * Math.pow(st, -FW[9]) * (Math.exp(FW[10] * (1 - r)) - 1) * (g === 2 ? FW[15] : 1) * (g === 4 ? FW[16] : 1));
+const fLapse = (d, st, r) => Math.min(st, FW[11] * Math.pow(d, -FW[12]) * (Math.pow(st + 1, FW[13]) - 1) * Math.exp(FW[14] * (1 - r)));
+const ivDays = st => Math.max(1, Math.min(36500, Math.round(st)));
+const sentsOf = c => (c.sents && c.sents.length ? c.sents : c.sent ? [c.sent] : []);
+function fsrsInit(c) {                                           // give older cards the FSRS fields (nothing is reset)
+  if (!c.sents) c.sents = c.sent ? [c.sent] : [];
+  if (c.state) return;
+  c.lapses = 0;
+  if (c.reps > 0) { c.state = 'review'; c.sta = Math.max(1, c.iv || 1); c.dif = 5.5; c.last = c.due - c.sta * DAY; c.first = c.first || c.added; }
+  else if (c.mod - c.added > 2000) { c.state = 'learning'; c.sta = FW[0]; c.dif = fD0(1); c.last = c.mod; c.first = c.added; }
+  else { c.state = 'new'; c.sta = 0; c.dif = 0; c.last = 0; }
+}
+function fsrsPlan(c, now = Date.now()) {                         // the 4 possible next states: Again, Hard, Good, Easy
+  const out = [];
+  for (let g = 1; g <= 4; g++) {
+    const n = { state: c.state, sta: c.sta, dif: c.dif, lapses: c.lapses || 0, last: now };
+    if (c.state === 'new') {
+      n.sta = FW[g - 1]; n.dif = fD0(g);
+      if (g === 1) { n.state = 'learning'; n.due = now + STEP; } else { n.state = 'review'; n.due = now + ivDays(n.sta) * DAY; }
+    } else if (c.state === 'learning') {
+      if (g <= 2) n.due = now + STEP; else { n.state = 'review'; n.sta = Math.max(c.sta || 1, g === 4 ? 4 : 1); n.due = now + ivDays(n.sta) * DAY; }
+    } else {
+      const r = fRet(Math.max(0, (now - (c.last || now)) / DAY), c.sta);
+      if (g === 1) { n.sta = fLapse(c.dif, c.sta, r); n.dif = fDif(c.dif, 1); n.state = 'learning'; n.lapses++; n.due = now + STEP; }
+      else { n.sta = fSta(c.dif, c.sta, r, g); n.dif = fDif(c.dif, g); n.due = now + ivDays(n.sta) * DAY; }
+    }
+    out.push(n);
+  }
+  if (out[1].state === 'review' && out[2].state === 'review' && out[3].state === 'review') {   // keep Hard < Good < Easy
+    let prev = Math.round((out[1].due - now) / DAY);
+    for (const k of [2, 3]) { let iv = Math.round((out[k].due - now) / DAY); if (iv <= prev) { iv = prev + 1; out[k].due = now + iv * DAY; out[k].sta = Math.max(out[k].sta, iv); } prev = iv; }
+  }
+  return out;
+}
+function applyGrade(c, g, now = Date.now()) {
+  Object.assign(c, fsrsPlan(c, now)[g - 1], { reps: (c.reps || 0) + 1, mod: now }); if (!c.first) c.first = now;
+  c.iv = c.state === 'review' ? Math.round((c.due - now) / DAY) : 0;
+}
+const ivLabel = ms => { const m = Math.round(ms / 6e4); if (m < 60) return Math.max(1, m) + ' min'; const h = Math.round(m / 60); if (h < 24) return h + ' h'; const d = Math.round(ms / DAY);
+  if (d < 30) return d + (d === 1 ? ' day' : ' days'); if (d < 365) return Math.round(d / 30) + ' mo'; return (d / 365).toFixed(1) + ' y'; };
+Object.values(deck).forEach(fsrsInit); LS.set('deck', deck);
+
+function addSent(w, sent) {
+  const c = deck[w]; if (!c || !sent) return; const ss = sentsOf(c); if (ss.includes(sent)) return;
+  c.sents = [...ss, sent].slice(-6); c.sent = c.sents[0]; c.mod = Date.now(); persist();
+}
 function save(w, sent) {
   if (deck[w]) { delete deck[w]; tomb['d:' + w] = Date.now(); persist(); return false; }
   const e = best(w); if (!e) return false;
-  deck[w] = { w, t: e.t, p: e.p, d: e.d, h: e.h, sent: sent || '', due: Date.now(), iv: 0, reps: 0, added: Date.now(), mod: Date.now() };
+  deck[w] = { w, t: e.t, p: e.p, d: e.d, h: e.h, sent: sent || '', sents: sent ? [sent] : [], due: Date.now(), iv: 0, reps: 0, added: Date.now(), mod: Date.now(), state: 'new', sta: 0, dif: 0, last: 0, lapses: 0 };
   persist(); return true;
 }
 
@@ -186,7 +241,7 @@ function mergeAll(R) {
     for (const k in o) if (T[p + k] && T[p + k] >= (o[k].mod || o[k].added || 0)) delete o[k];
     return o;
   };
-  deck = m(deck, R.deck || {}, 'd:');
+  deck = m(deck, R.deck || {}, 'd:'); Object.values(deck).forEach(fsrsInit); hdeck = m(hdeck, R.hdeck || {}, 'h:');
   const li = {}, rl = {}; lib.forEach(a => { li[a.id] = a; }); (R.lib || []).forEach(a => { rl[a.id] = a; });
   lib = Object.values(m(li, rl, 'l:'));
   for (const k in R.log || {}) log[k] = Math.max(log[k] || 0, R.log[k]);
@@ -200,7 +255,7 @@ async function syncNow() {
     let rem = null;
     if (st.gist) { const f = (await gh('/gists/' + st.gist)).files[GF]; if (f) { try { rem = JSON.parse(f.truncated ? await (await fetch(f.raw_url)).text() : f.content); } catch (e) {} } }
     if (rem) mergeAll(rem);
-    const key = o => JSON.stringify([o.deck, o.lib, o.log, o.cfg, o.tomb]), now = { v: 1, deck, lib, log, cfg, tomb }, body = JSON.stringify(now);
+    const key = o => JSON.stringify([o.deck, o.lib, o.log, o.cfg, o.tomb, o.hdeck]), now = { v: 1, deck, lib, log, cfg, tomb, hdeck }, body = JSON.stringify(now);
     if (!st.gist) st.gist = (await gh('/gists', { method: 'POST', body: JSON.stringify({ description: 'Chinese Reader sync data', public: false, files: { [GF]: { content: body } } }) })).id;
     else if (!rem || key(rem) !== key(now)) await gh('/gists/' + st.gist, { method: 'PATCH', body: JSON.stringify({ files: { [GF]: { content: body } } }) });
     st.at = Date.now(); LS.set('sync', st); setSS('Synced at ' + new Date(st.at).toLocaleTimeString());
@@ -259,7 +314,7 @@ const entryHTML = (e, sent) => {
   return `<div class="card"><button class="back" data-back>← Results</button><div style="display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 16px"><span class="zh" style="font-size:4rem;line-height:1.2">${e.s}</span>${e.t !== e.s ? `<span class="zh mut" style="font-size:1.8rem">${e.t}</span>` : ''}</div>
   <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px"><span style="font-size:1.6rem">${esc(e.p)}</span><button aria-label="Play pronunciation" data-say="${e.s}">Play</button>${e.h ? `<span class="badge">${hsk(e)}</span>` : ''}<button class="${deck[e.s] ? 'p' : 't'}" data-save="${e.s}">${deck[e.s] ? 'In your deck' : 'Save word'}</button></div>
   <p class="lab" style="margin:16px 0 0">Meanings</p><ol class="m">${senses(e).map(x => `<li>${esc(x)}</li>`).join('')}</ol>${cl(e) ? `<p class="mut">Measure word: ${esc(cl(e))}</p>` : ''}
-  ${ch ? `<p class="lab">Characters</p><div class="bar">${ch}</div>` : ''}</div>`;
+  ${ch ? `<p class="lab">Characters</p><div class="bar">${ch}</div>` : ''}${(SENTX && Array.isArray(SENTX[e.s]) ? SENTX[e.s] : []).filter(x => Array.isArray(x) && typeof x[0] === 'string').slice(0, 2).map((x, k) => (k ? '' : '<p class="lab">Examples</p>') + `<div class="art" style="font-size:1.15rem;line-height:2.4;margin:0">${rb(x[0], false)}</div><p class="mut" style="margin:0 0 8px">${esc(x[1] || '')}</p>`).join('')}</div>`;
 };
 
 function vRead() {
@@ -299,7 +354,7 @@ function vRead() {
     $('#panels').innerHTML = `<div class="pn"><span class="lab">Sentence</span><span id="sen" style="flex:1">${esc(cur.en || 'Translating…')}</span><button data-say="${esc(s)}" aria-label="Play sentence">Play</button></div>
     <div class="pn w"><span class="zh" style="font-size:2rem">${cfg.trad && e ? e.t : cur.w}</span><span style="font-size:1.2rem">${e ? esc(pyj(e)) : ''}</span>${e && e.h ? `<span class="badge">${hsk(e)}</span>` : ''}
     <span style="flex:1;min-width:200px">${e ? esc(senses(e).slice(0, 3).join('; ')) : 'No dictionary entry found'}</span>
-    <button data-say="${cur.w}" aria-label="Play word">Play</button>${e ? `<button class="p" data-save="${cur.w}">${deck[cur.w] ? 'Saved ✓' : 'Save word'}</button><a href="#dictionary" data-look="${cur.w}">Full entry</a>` : ''}<button data-close aria-label="Close">✕</button></div>`;
+    <button data-say="${cur.w}" aria-label="Play word">Play</button>${e ? `<button class="p" data-save="${cur.w}">${deck[cur.w] ? 'Saved ✓' : 'Save word'}</button>${deck[cur.w] && !sentsOf(deck[cur.w]).includes(s) ? `<button data-addsent="${cur.w}">Add this sentence</button>` : ''}<a href="#dictionary" data-look="${cur.w}">Full entry</a>` : ''}<button data-close aria-label="Close">✕</button></div>`;
   }
   async function pick(w, i) {
     cur = { w, i, e: best(w), en: '' }; panels(); mark();
@@ -326,7 +381,8 @@ function vRead() {
   $('#tt').onclick = () => { cfg.trad = !cfg.trad; cfg.at = Date.now(); persist(); $('#tt').setAttribute('aria-pressed', cfg.trad); draw(true); };
   $('#art').onclick = e => { const r = e.target.closest('ruby.w'); if (r) pick(r.dataset.w, +r.closest('.s').dataset.i); };
   $('#panels').onclick = e => {
-    const sv = e.target.closest('[data-save]'), cl_ = e.target.closest('[data-close]');
+    const sv = e.target.closest('[data-save]'), cl_ = e.target.closest('[data-close]'), as = e.target.closest('[data-addsent]');
+    if (as) { addSent(as.dataset.addsent, SENT[cur.i]); panels(); toast('Sentence added to the card.'); }
     if (sv) { save(sv.dataset.save, SENT[cur.i]); panels(); $$(`#art ruby[data-w="${sv.dataset.save}"]`).forEach(x => x.classList.toggle('sv', !!deck[sv.dataset.save])); }
     if (cl_) { cur = null; panels(); $$('.sel,.ss').forEach(x => x.classList.remove('sel', 'ss')); }
   };
@@ -409,6 +465,98 @@ function vDict(w0) {
   V.key = e => { if (e.key === '/') { e.preventDefault(); q.focus(); } };
 }
 
+/* ---------- HSK sets: word lists of about 22 words, grouped by level and topic ---------- */
+const TOPICS = [
+  ['Grammar & function words', /\b(particle|conjunction|preposition|auxiliary|pronoun|classifier|measure word|prefix|suffix|interjection|modal|used (?:in|after|before|to indicate|for)|indicates?)\b/g],
+  ['Time & dates', /\b(day|week|month|year|hour|minute|morning|evening|night|noon|today|tomorrow|yesterday|now\b|time|date\b|season|spring|summer|autumn|winter|period|moment|always|often|sometimes|soon|early|late\b|ago\b|calendar|age\b|century|festival|holiday|birthday)/g],
+  ['Numbers & measures', /\b(number|numeral|quantity|amount|hundred|thousand|million|half\b|measure|percent|dozen|pair\b|metre|meter|kilo|gram\b|litre|unit\b|total|multiple|times\b|several|many\b|few\b|more\b|less\b|most\b|count)/g],
+  ['Food & drink', /\b(eat|food|meal|drink|rice|noodle|fruit|vegetable|meat|bread|cook|dish|restaurant|tea\b|coffee|milk|egg\b|eggs|sugar|salt\b|snack|soup|beef|pork|chicken|fish\b|wine|beer|flavo|taste|hungry|thirst|dessert|cake|cuisine|breakfast|lunch|dinner|bowl|chopstick|kitchen)/g],
+  ['Travel & transport', /\b(travel|trip|journey|car\b|train|bus\b|airport|airplane|plane\b|flight|ticket|road|hotel|station|ship\b|boat|bike|bicycle|drive|driver|passenger|tour|visa|passport|luggage|traffic|subway|taxi|route|transport|vehicle|abroad|customs)/g],
+  ['Body & health', /\b(body|health|doctor|hospital|sick|ill\b|illness|medicine|medical|head\b|hand\b|eye\b|eyes|disease|pain|treat|hurt|blood|heart\b|tooth|teeth|face\b|hair\b|ear\b|nose|mouth|leg\b|foot|feet|finger|skin|cold\b|fever|cough|nurse|exercise|fit\b|fat\b|thin\b|weight|sleep|tired)/g],
+  ['School & study', /\b(study|school|student|teacher|class\b|classroom|exam|test\b|learn|book\b|read\b|write|education|university|college|homework|lesson|course|knowledge|subject|grade\b|degree|diploma|library|research|professor|textbook|dictionary|paper\b|essay|teach)/g],
+  ['Work & business', /\b(work\b|company|job\b|business|money|price|buy|sell|bank|salary|manager|market|trade|economy|economic|profit|cost|pay\b|cash|customer|shop|store\b|factory|industry|boss|employ|office|meeting|contract|invest|tax|income|expens|insurance|brand|product)/g],
+  ['People & family', /\b(family|mother|father|child|children|friend|man\b|woman|relative|wife|husband|people|baby|parent|son\b|daughter|brother|sister|grand|uncle|aunt|neighbou?r|guest|lady|gentleman|boy\b|girl\b|adult|youth|elder|colleague|couple|marry|marriage|person)/g],
+  ['Feelings & character', /\b(happy|sad\b|angry|love\b|like\b|afraid|worr|kind\b|shy\b|feel|mood|emotion|glad|pleased|joy|fear|proud|lonely|brave|honest|polite|patient|lazy|diligent|nervous|excited|surpris|satisf|pity|regret|hate|miss\b|care\b|hope|wish|smart|clever|stupid|careful|character|personality)/g],
+  ['Nature & weather', /\b(weather|rain|snow|wind\b|sun\b|sunny|tree|flower|mountain|river|sea\b|ocean|animal|bird|dog\b|cat\b|horse|cow\b|grass|plant|forest|lake|earth|moon\b|star\b|sky\b|cloud|temperature|climate|environment|nature|natural|fire\b|water\b|stone|insect|pig\b|sheep|tiger|dragon|island|desert|storm|ice\b)/g],
+  ['Places & directions', /\b(place|city|country|left\b|right\b|north|south|east\b|west|near|far\b|room\b|house|street|direction|building|village|town|capital|province|park\b|square\b|floor\b|upstairs|downstairs|inside|outside|front\b|back\b|middle|side\b|corner|address|location|area\b|region|world|foreign|china|beijing|embassy)/g],
+  ['Home & daily life', /\b(home|door\b|clothes|clothing|wear|wash|bed\b|daily|phone|television|furniture|window|table\b|chair|cup\b|bottle|bag\b|shirt|shoes?\b|hat\b|glasses|umbrella|key\b|clean|tidy|garbage|bathroom|toilet|towel|lamp|light\b|move house|rent|living|life\b|habit|hobby|game\b|toy|party|gift|shopping)/g],
+  ['Communication & media', /\b(say|speak|tell|ask\b|answer|talk|language|word\b|call\b|message|write|letter\b|news|newspaper|magazine|computer|internet|online|video|film|movie|music|song|sing|software|website|email|photo|picture|television|broadcast|report|information|media|network|mobile|app\b|signal|notice|explain|introduce|discuss|chat|translate|voice)/g],
+  ['Society & law', /\b(government|law\b|legal|society|social|public|politic|rule\b|regulation|policy|state\b|nation|army|military|war\b|police|court|crime|citizen|right\b|freedom|democracy|culture|cultural|history|tradition|religion|moral|ethic|justice|official|authority|committee|organization|institution|party\b|president|minister|election|diplomat|conflict|peace)/g],
+];
+const FUNC = /^(but|and|or|because|therefore|so|if|then|also|still|yet|already|very|not|no|just|only|even|all|each|every|too|again|both|never|ever|perhaps|maybe|really|quite|rather|more|most|else|except|as|than|with|for|from|to|in|at|on|by|about|towards?|until|while|when|after|before|since|although|however|otherwise|oneself|self|this|that|these|those|here|there|what|who|which|where|why|how|whether)$/;
+const topicOf = e => {
+  const ss = senses(e).slice(0, 3), t = ss.join('; ').toLowerCase(); let best_ = null, top = 0;
+  if (FUNC.test((ss[0] || '').toLowerCase())) return 'Grammar & function words';
+  for (const [n, re] of TOPICS) { re.lastIndex = 0; const m = (t.match(re) || []).length; if (m > top) { best_ = n; top = m; } }
+  return best_ || (/^to /i.test(ss[0] || '') ? 'Actions & verbs' : 'Other words');
+};
+let HS = null;
+function hskSets() {
+  if (HS) return HS;
+  const words = {}, by = {};
+  for (const w in S) {
+    const tag = S[w].filter(e => e.h); if (!tag.length || !zh(w)) continue;
+    const e = best(w); if (!e) continue;
+    const lv = Math.min(...tag.map(x => x.h)); words[w] = { lv, e }; const t = topicOf(e);
+    ((by[lv] = by[lv] || {})[t] = by[lv][t] || []).push(w);
+  }
+  for (const lv in by) for (const t in by[lv]) if (by[lv][t].length < 10 && t !== 'Other words') { by[lv]['Other words'] = (by[lv]['Other words'] || []).concat(by[lv][t]); delete by[lv][t]; }   // tiny topics join Other words
+  const levels = {}, byId = {};
+  for (const lv in by) {
+    levels[lv] = { total: 0, topics: [] };
+    for (const t in by[lv]) {
+      const ws = by[lv][t].sort((a, b) => (words[a].e.f || 1e9) - (words[b].e.f || 1e9) || a.length - b.length);
+      const n = Math.max(1, Math.round(ws.length / 22)), size = Math.ceil(ws.length / n), lists = [];
+      for (let k = 0; k < n; k++) { const part = ws.slice(k * size, (k + 1) * size); if (!part.length) continue; const id = `h${lv}-${slug(t)}-${k + 1}`; const L = { id, lv: +lv, title: n > 1 ? `${t} ${k + 1}` : t, topic: t, words: part }; lists.push(L); byId[id] = L; }
+      levels[lv].topics.push({ name: t, lists, count: ws.length }); levels[lv].total += ws.length;
+    }
+    levels[lv].topics.sort((a, b) => (a.name === 'Other words') - (b.name === 'Other words') || b.count - a.count);
+  }
+  return (HS = { levels, byId, words });
+}
+const hcard = w => { const o = hskSets().words[w]; return hdeck[w] || (hdeck[w] = { w, t: o.e.t, p: o.e.p, d: o.e.d, h: o.lv, sents: [], due: Date.now(), iv: 0, reps: 0, added: Date.now(), mod: Date.now(), state: 'new', sta: 0, dif: 0, last: 0, lapses: 0 }); };
+const hstat = ws => ({ learned: ws.filter(w => hdeck[w] && hdeck[w].state === 'review' && hdeck[w].sta >= 7).length, started: ws.filter(w => hdeck[w] && hdeck[w].state !== 'new').length });
+
+/* ---------- practice questions: wrong answers, sentences for blanks, pinyin checking ---------- */
+const shuffle = a => { for (let k = a.length - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); [a[k], a[j]] = [a[j], a[k]]; } return a; };
+const gloss = c => senses(c).slice(0, 2).join('; ').slice(0, 90);
+function distract(c, n) {                      // look-alike wrong answers: same HSK level, similar length, different meaning
+  const H = hskSets(), me = H.words[c.w], lv = me ? me.lv : (c.h || 4), len = [...c.w].length, e0 = best(c.w) || c, first = (senses(e0)[0] || '').toLowerCase(), py = tl(c.p || e0.p || '');
+  const cand = [];
+  for (const w in H.words) {
+    if (w === c.w || w.includes(c.w) || c.w.includes(w)) continue; const o = H.words[w], d = Math.abs(o.lv - lv); if (d > 1) continue;
+    cand.push([d * 2 + Math.abs([...w].length - len) + Math.random() * 2.5, w]);
+  }
+  cand.sort((a, b) => a[0] - b[0]); const out = [], seen = new Set([first]);
+  for (const [, w] of cand) { const e = H.words[w].e, g = (senses(e)[0] || '').toLowerCase(); if (seen.has(g) || tl(e.p) === py) continue; seen.add(g); out.push(w); if (out.length >= n) break; }
+  return out;
+}
+let LSX = null, LSK = '';
+function libSentIndex() {                      // a short sentence from your own texts for every word in them
+  const k = lib.length + ':' + lib.reduce((n, a) => n + a.text.length, 0); if (LSX && LSK === k) return LSX; LSK = k; LSX = new Map();
+  lib.forEach(a => sents(a.text).forEach(x => { if (x.length < 8 || x.length > 60) return; new Set(seg(x)).forEach(w => { if (zh(w) && (!LSX.has(w) || LSX.get(w).length > x.length)) LSX.set(w, x); }); }));
+  return LSX;
+}
+const exampleFor = (w, k = 0) => {            // a Tatoeba example: [Chinese, English]
+  const a = SENTX && SENTX[w]; if (!Array.isArray(a) || !a.length) return null;
+  for (let j = 0; j < a.length; j++) { const x = a[(k + j) % a.length]; if (Array.isArray(x) && typeof x[0] === 'string' && typeof x[1] === 'string' && seg(x[0]).includes(w)) return x; }
+  return null;
+};
+const clozeFor = c => {                       // own sentences first, then your texts, then Tatoeba
+  const own = sentsOf(c).filter(x => seg(x).includes(c.w)); if (own.length) return { s: own[(c.reps || 0) % own.length], en: null };
+  const lb = libSentIndex().get(c.w); if (lb) return { s: lb, en: null };
+  const ex = exampleFor(c.w, c.reps || 0); return ex ? { s: ex[0], en: ex[1] } : null;
+};
+function rbx(s, w, show) {                     // sentence with pinyin above each word, the target word blanked out
+  return seg(s).map(t => { if (!zh(t)) return esc(t); const e = best(t); if (t === w && !show) return '<span class="blank">＿＿＿</span>';
+    return `<ruby class="w${t === w ? ' sel' : ''}">${cfg.trad && e ? e.t : t}<rt>${e ? esc(pyj(e)) : ''}</rt></ruby>`; }).join('');
+}
+function checkPinyin(input, target) {          // 3 = exact, 2 = right sounds but tones differ, 1 = wrong
+  const { key } = pyKey(input.trim()), t = target.toLowerCase().replace(/[ ']/g, ''); if (!key) return 1;
+  if (key === t) return 3; return tl(key) === tl(t) ? 2 : 1;
+}
+const MODEN = { flip: 'Flip card', listen: 'Listening', mc: 'Multiple choice', pinyin: 'Type the pinyin', cloze: 'Fill in the blank' };
+
 function vCards() {
   const day = t => { const x = new Date(t); return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); }, today = day(Date.now());
   let co = 0;
@@ -425,48 +573,129 @@ function vCards() {
   };
   const forecast = () => {
     const v = [...Array(7)].map((_, i) => { const x = new Date(); x.setDate(x.getDate() + i); const k = day(x);
-      return [i ? x.toLocaleString('en', { weekday: 'short' }) : 'Today', Object.values(deck).filter(c => (i ? day(c.due) === k : c.due <= Date.now() || day(c.due) === k)).length]; }), mx = Math.max(1, ...v.map(a => a[1]));
+      return [i ? x.toLocaleString('en', { weekday: 'short' }) : 'Today', Object.values(deck).filter(c => c.state !== 'new' && (i ? day(c.due) === k : c.due <= Date.now() || day(c.due) === k)).length]; }), mx = Math.max(1, ...v.map(a => a[1]));
     return `<div class="card"><p class="lab">Due over the next 7 days</p><div style="display:flex;gap:8px;align-items:flex-end;height:150px">${v.map(([l, n], i) => `<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px"><b>${n}</b><div style="width:100%;max-width:36px;height:${Math.max(4, n / mx * 90)}px;border-radius:8px 8px 3px 3px;background:${i ? 'color-mix(in srgb,var(--ac) 45%,var(--card))' : 'var(--ac)'}"></div><span class="mut">${l}</span></div>`).join('')}</div></div>`;
   };
-  const due = () => Object.values(deck).filter(c => c.due <= Date.now()).sort((a, b) => a.due - b.due);
-  const LAD = [1, 3, 7, 14, 30, 60, 120, 240], nextIv = c => LAD[Math.min(c.reps, LAD.length - 1)];
-  const fmt = d => (d === 0 ? '10 min' : d + (d === 1 ? ' day' : ' days'));
+  const queue = () => {
+    const now = Date.now(), all = Object.values(deck), limit = cfg.newPerDay == null ? 15 : cfg.newPerDay;   // 0 = no limit
+    const dueC = all.filter(c => c.state !== 'new' && c.due <= now).sort((a, b) => a.due - b.due);
+    const room = limit === 0 ? Infinity : Math.max(0, limit - all.filter(c => c.first && day(c.first) === today).length);
+    return { dueC, news: all.filter(c => c.state === 'new').sort((a, b) => a.added - b.added).slice(0, room) };
+  };
+  const modeToggles = () => { const on = cfg.modes && cfg.modes.length ? cfg.modes : ['flip']; return `<p class="lab">Practice types</p><div class="bar">${Object.entries(MODEN).map(([k, n]) => `<button class="t" data-pm="${k}" aria-pressed="${on.includes(k)}">${n}</button>`).join('')}</div><p class="mut" style="margin-top:-6px">Words you have not seen yet are always introduced with a flip card. The other types are then mixed in.</p>`; };
+  const modeBar = m => `<div class="bar"><button class="t" data-fc="mine" aria-pressed="${m === 'mine'}">My words</button><button class="t" data-fc="sets" aria-pressed="${m === 'sets'}">HSK sets</button></div>`;
+  const onTop = e => { const t = e.target.closest('[data-cm]'); if (t) { co += +t.dataset.cm; home(); return true; } const m = e.target.closest('[data-fc]'); if (m) { fcMode = m.dataset.fc; go('flashcards'); return true; }
+    const pm = e.target.closest('[data-pm]'); if (pm) { let on = cfg.modes && cfg.modes.length ? [...cfg.modes] : ['flip']; on = on.includes(pm.dataset.pm) ? on.filter(x => x !== pm.dataset.pm) : [...on, pm.dataset.pm]; cfg.modes = on.length ? on : ['flip']; cfg.at = Date.now(); persist(); fcMode === 'sets' ? setsHome() : home(); return true; } };
   function home() {
-    const all = Object.values(deck), n = due().length; let streak = 0, d = new Date();
+    const all = Object.values(deck), { dueC, news } = queue(), n = dueC.length + news.length; let streak = 0, d = new Date();
     if (!log[day(d)]) d.setDate(d.getDate() - 1);
     while (log[day(d)]) { streak++; d.setDate(d.getDate() - 1); }
-    $('#app').innerHTML = `<div class="card"><p class="lab">Ready to review</p><h2 style="margin:0">${n} due</h2><p class="mut">${all.length ? 'Cards you save from the reader or dictionary appear here.' : 'Your deck is empty. Save words from the Read or Dictionary tab.'}</p><button class="p" id="start" ${n ? '' : 'disabled'}>Start review <kbd>Enter</kbd></button></div>
-    <div class="dash" style="margin-top:12px">${cal(co)}<div><div class="stats" style="grid-template-columns:1fr 1fr;margin-top:0"><div class="card"><span class="lab">Streak</span><b>${streak} day${streak === 1 ? '' : 's'}</b></div><div class="card"><span class="lab">Words in deck</span><b>${all.length}</b></div><div class="card"><span class="lab">Learning</span><b>${all.filter(c => c.iv < 21).length}</b></div><div class="card"><span class="lab">Reviewed today</span><b>${log[today] || 0}</b></div></div>${forecast()}</div></div>`;
-    $('#app').onclick = e => { const t = e.target.closest('[data-cm]'); if (t) { co += +t.dataset.cm; home(); } };
+    $('#app').innerHTML = `${modeBar('mine')}<div class="card"><p class="lab">Ready to review</p><h2 style="margin:0">${dueC.length} due · ${news.length} new</h2><p class="mut">${all.length ? 'Cards you save from the reader or dictionary appear here.' : 'Your deck is empty. Save words from the Read or Dictionary tab.'}</p><button class="p" id="start" ${n ? '' : 'disabled'}>Start review <kbd>Enter</kbd></button></div>${modeToggles()}
+    <div class="dash" style="margin-top:12px">${cal(co)}<div><div class="stats" style="grid-template-columns:1fr 1fr;margin-top:0"><div class="card"><span class="lab">Streak</span><b>${streak} day${streak === 1 ? '' : 's'}</b></div><div class="card"><span class="lab">Words in deck</span><b>${all.length}</b></div><div class="card"><span class="lab">Learning</span><b>${all.filter(c => c.state !== 'review' || c.sta < 21).length}</b></div><div class="card"><span class="lab">Reviewed today</span><b>${log[today] || 0}</b></div></div>${forecast()}</div></div>`;
+    $('#app').onclick = onTop;
     const b = $('#start'); if (b) b.onclick = () => review().catch(err => console.error('review', err)); V.key = e => { if (e.key === 'Enter' && b && !b.disabled) review(); };
   }
-  async function review() {
-    await ready; const q = due(); let i = 0, flip = false, sT = false, sS = false;
+  async function review(spec) {
+    await ready; const store = spec ? spec.store : deck, end = spec ? spec.end : home; let q; if (spec) q = spec.q; else { const { dueC, news } = queue(); q = [...dueC, ...news]; }
+    let i = 0, flip = false, sT = false, sS = false, fb = null, hint = false; const hist = [], cache = {};
     const auto = () => { if (flip && aud().auto && q[i]) say(q[i].w); };
+    const makeQ = c => {
+      if (c.state === 'new') return { m: 'flip' };
+      const on = cfg.modes && cfg.modes.length ? cfg.modes : ['flip'], pool = on.filter(m => m !== 'cloze' || clozeFor(c)), m = pool[Math.floor(Math.random() * pool.length)] || 'flip';
+      if (m === 'mc' || m === 'listen' || m === 'cloze') { const o = distract(c, 3); if (o.length < 2) return { m: 'flip' }; const cz = m === 'cloze' ? clozeFor(c) : null; return { m, opts: shuffle([c.w, ...o]), sent: cz && cz.s, en: cz && cz.en }; }
+      return { m };
+    };
+    const cur = () => (cache[i] = cache[i] || makeQ(q[i]));
+    const commit = g => {
+      const c = q[i]; if (!c || !store[c.w]) return false; const now = Date.now(), before = JSON.parse(JSON.stringify(c)), back = fsrsPlan(c, now)[g - 1].due - now < 30 * 60e3;
+      applyGrade(c, g, now); log[today] = (log[today] || 0) + 1; persist(); if (back) q.push(c);      // cards on a short step come round again in this session
+      hist.push({ c, before, back, day: today, i }); return true;
+    };
+    const restore = h => {
+      for (const k in h.c) if (!(k in h.before)) delete h.c[k];
+      Object.assign(h.c, h.before); h.c.mod = Date.now(); log[h.day] = Math.max(0, (log[h.day] || 1) - 1); if (!log[h.day]) delete log[h.day]; if (h.back) q.pop(); persist();
+    };
+    const advance = () => { i++; flip = sT = sS = false; fb = null; hint = false; draw(); };
+    const grade = g => { if (commit(g)) advance(); };
+    const undo = () => { const h = hist.pop(); if (!h) return; restore(h); i = h.i; flip = sT = sS = false; fb = null; hint = false; draw(); };
+    const answer = (ok, g, note) => { if (commit(g)) { fb = { ok, g, note, pick: fb && fb.pick }; draw(); } };
+    const easy = () => { const h = hist.pop(); if (!h) return; restore(h); commit(4); fb = Object.assign({}, fb, { g: 4 }); draw(); };
+    const optHTML = (w, k, Q) => {
+      const e = best(w), cls = fb ? (w === q[i].w ? ' ok' : fb.pick === k ? ' no' : '') : '';
+      return Q.m === 'listen' ? `<button class="opt${cls}" data-o="${k}" ${fb ? 'disabled' : ''}>${esc((senses(e)[0] || '').slice(0, 70))}</button>`
+        : `<button class="opt${cls}" data-o="${k}" ${fb ? 'disabled' : ''}><span class="zh">${cfg.front === 'trad' && e ? e.t : w}</span><small>${e ? esc(pyj(e)) : ''}</small></button>`;
+    };
+    const quiz = (c, Q) => {
+      const shell = body => `<div class="bar"><button id="end" aria-label="End session">✕</button><button id="ud" ${hist.length ? '' : 'disabled'}>↶ Undo <kbd>Z</kbd></button><span class="mut">Card ${i + 1} of ${q.length}</span></div>
+        <div class="card fc" id="card"><div style="width:100%;display:flex;justify-content:space-between">${c.h ? `<span class="badge">${hsk(c)}</span>` : '<span></span>'}<span class="mut">${MODEN[Q.m]}</span></div>${body}</div>`;
+      const note = `<b class="zh">${c.w}</b> ${esc(c.p)} · ${esc(gloss(c))}`;
+      const feedback = fb ? `<div class="fb ${fb.ok ? 'okb' : 'nob'}"><b>${fb.ok ? (fb.g === 2 ? 'Right sounds, check the tones' : 'Correct') : 'Not quite'}</b><br>${fb.note || note}<br><span class="mut">Next review in ${ivLabel(c.due - Date.now())}</span></div>
+        <div class="bar" style="justify-content:center"><button class="p" id="nx">Next <kbd>Enter</kbd></button>${fb.ok && fb.g === 3 ? '<button id="ez">Mark as easy</button>' : ''}</div>` : '';
+      let body = '';
+      if (Q.m === 'mc') body = `<p class="lab">Which word means</p><div class="big2">${esc(gloss(c))}</div><div class="opts">${Q.opts.map((w, k) => optHTML(w, k, Q)).join('')}</div>${feedback}`;
+      else if (Q.m === 'listen') body = `<p class="lab">Listen, then pick the meaning</p><button class="p" data-say="${esc(c.w)}" style="min-height:64px;padding:0 36px;font-size:1.2rem">▶ Play</button><div class="opts one">${Q.opts.map((w, k) => optHTML(w, k, Q)).join('')}</div>${feedback}`;
+      else if (Q.m === 'cloze') body = `<p class="lab">Fill in the blank</p><div class="art" style="font-size:1.4rem;line-height:2.6;text-align:left;margin:0">${rbx(Q.sent, c.w, !!fb)}</div>${Q.en ? `<p class="mut" style="margin:0;text-align:left">${esc(Q.en)}</p>` : ''}<div class="opts">${Q.opts.map((w, k) => optHTML(w, k, Q)).join('')}</div>${feedback}`;
+      else body = `<p class="lab">Type the pinyin</p><div class="big2">${esc(gloss(c))}</div><div class="bar" style="justify-content:center"><button data-say="${esc(c.w)}">▶ Play</button>${hint || fb ? '' : '<button id="hn" class="t">Show character</button>'}</div>${hint || fb ? `<div class="zh big" style="font-size:3.4rem">${cfg.front === 'trad' ? c.t : c.w}</div>` : ''}
+        ${fb ? '' : `<input id="pa" class="inp" style="width:100%;font-size:1.3rem;text-align:center" placeholder="e.g. xue2xi2 or xuéxí" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Pinyin"><button class="p" id="ck">Check</button>`}${feedback}`;
+      $('#app').innerHTML = shell(body);
+      $('#end').onclick = end; $('#ud').onclick = undo;
+      $$('[data-o]').forEach(b => b.onclick = () => { if (fb) return; const k = +b.dataset.o, ok = Q.opts[k] === c.w; fb = { pick: k }; answer(ok, ok ? 3 : 1, ''); });
+      if ($('#nx')) $('#nx').onclick = advance; if ($('#ez')) $('#ez').onclick = easy; if ($('#hn')) $('#hn').onclick = () => { hint = true; draw(); };
+      const sub = () => { const v = $('#pa').value; if (!v.trim()) return; const r = checkPinyin(v, c.p); answer(r > 1, r === 3 ? 3 : r === 2 ? 2 : 1, r === 1 ? `Your answer: ${esc(v)}<br>${note}` : ''); };
+      if ($('#ck')) { $('#ck').onclick = sub; $('#pa').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); sub(); } }; }
+      if (Q.m === 'listen' && !fb) say(c.w);
+    };
     const draw = () => {
-      if (i >= q.length) { home(); return; }
-      const c = q[i], e = best(c.w) || { p: c.p, d: c.d, h: c.h, s: c.w, t: c.t }, front = cfg.front === 'trad' ? c.t : c.w, other = cfg.front === 'trad' ? c.w : c.t;
-      const ivs = [fmt(0), fmt(nextIv(c))];
-      $('#app').innerHTML = `<div class="bar"><button id="end" aria-label="End session">✕</button><span class="mut">Card ${i + 1} of ${q.length}</span></div>
-      <div class="card fc" id="card"><div style="width:100%;display:flex;justify-content:space-between">${c.h ? `<span class="badge">${hsk(c)}</span>` : '<span></span>'}<span class="mut">Review</span></div>
+      if (i >= q.length) { end(); return; }
+      const c = q[i], Q = cur(); if (Q.m !== 'flip') { quiz(c, Q); return; }
+      const e = best(c.w) || { p: c.p, d: c.d, h: c.h, s: c.w, t: c.t }, front = cfg.front === 'trad' ? c.t : c.w, other = cfg.front === 'trad' ? c.w : c.t;
+      const ss = sentsOf(c), ex = ss.length ? null : exampleFor(c.w, c.reps || 0), sen = ss.length ? ss[(c.reps || 0) % ss.length] : ex ? ex[0] : '', now = Date.now(), plan = fsrsPlan(c, now);
+      const sentBox = `<div class="art" style="font-size:1.2rem;line-height:2.4;text-align:left">${rb(sen, false)}</div>${ex ? `<p class="mut" style="margin:0;text-align:left">${esc(ex[1])}</p>` : ''}<button data-say="${esc(sen)}" aria-label="Play sentence">Play sentence</button>`;
+      $('#app').innerHTML = `<div class="bar"><button id="end" aria-label="End session">✕</button><button id="ud" ${hist.length ? '' : 'disabled'}>↶ Undo <kbd>Z</kbd></button><span class="mut">Card ${i + 1} of ${q.length}</span></div>
+      <div class="card fc" id="card"><div style="width:100%;display:flex;justify-content:space-between">${c.h ? `<span class="badge">${hsk(c)}</span>` : '<span></span>'}<span class="mut">${c.state === 'new' ? 'New' : c.state === 'learning' ? 'Learning' : 'Review'}</span></div>
       <div class="zh big">${front}</div><button data-say="${esc(c.w)}" aria-label="Play word">Play</button>
-      ${flip ? `<div style="font-size:1.6rem">${esc(c.p)}</div><div style="width:100%;text-align:left"><ol class="m">${senses(c).map(x => `<li>${esc(x)}</li>`).join('')}</ol></div>${other !== front ? `<div class="zh mut" style="font-size:1.6rem">${other}</div>` : ''}${c.sent ? `<div class="art" style="font-size:1.2rem;line-height:2.4;text-align:left">${rb(c.sent, false)}</div><button data-say="${esc(c.sent)}" aria-label="Play sentence">Play sentence</button>` : ''}`
-        : `${sT ? `<div class="zh" style="font-size:2.2rem">${other}</div>` : '<button id="bt" class="t">Show ' + (cfg.front === 'trad' ? 'simplified' : 'traditional') + ' <kbd>T</kbd></button>'}${c.sent ? (sS ? `<div class="art" style="font-size:1.2rem;line-height:2.4;text-align:left">${rb(c.sent, false)}</div><button data-say="${esc(c.sent)}" aria-label="Play sentence">Play sentence</button>` : '<button id="bs" class="t">Show in a sentence <kbd>S</kbd></button>') : ''}<span class="mut" style="margin-top:auto">Space to flip</span>`}</div>
-      ${flip ? `<div class="bar" style="justify-content:center"><button class="bad" data-g="0">Forgot · ${ivs[0]} <kbd>1</kbd></button><button class="p" data-g="1">Understood · ${ivs[1]} <kbd>2</kbd></button></div>` : '<div class="bar" style="justify-content:center"><button id="fl" class="p">Flip card</button></div>'}`;
-      $('#end').onclick = home; if ($('#bt')) $('#bt').onclick = () => { sT = true; draw(); }; if ($('#bs')) $('#bs').onclick = () => { sS = true; draw(); };
+      ${flip ? `<div style="font-size:1.6rem">${esc(c.p)}</div><div style="width:100%;text-align:left"><ol class="m">${senses(c).map(x => `<li>${esc(x)}</li>`).join('')}</ol></div>${other !== front ? `<div class="zh mut" style="font-size:1.6rem">${other}</div>` : ''}${sen ? sentBox : ''}${spec && !deck[c.w] ? `<button data-addmain="${esc(c.w)}">Add to my words</button>` : ''}`
+        : `${sT ? `<div class="zh" style="font-size:2.2rem">${other}</div>` : '<button id="bt" class="t">Show ' + (cfg.front === 'trad' ? 'simplified' : 'traditional') + ' <kbd>T</kbd></button>'}${sen ? (sS ? sentBox : '<button id="bs" class="t">Show in a sentence <kbd>S</kbd></button>') : ''}<span class="mut" style="margin-top:auto">Space to flip</span>`}</div>
+      ${flip ? `<div class="bar grades">${[['Again', 'bad', 1], ['Hard', 't', 2], ['Good', 'p', 3], ['Easy', 't', 4]].map(([n, cl, g]) => `<button class="${cl}" data-g="${g}"><span>${n}</span><small>${ivLabel(plan[g - 1].due - now)}</small><kbd>${g}</kbd></button>`).join('')}</div>` : '<div class="bar" style="justify-content:center"><button id="fl" class="p">Flip card</button></div>'}`;
+      $('#end').onclick = end; $('#ud').onclick = undo; if ($('#bt')) $('#bt').onclick = () => { sT = true; draw(); }; if ($('#bs')) $('#bs').onclick = () => { sS = true; draw(); };
       if ($('#fl')) $('#fl').onclick = () => { flip = true; draw(); auto(); }; $('#card').onclick = e => { if (!e.target.closest('button')) { flip = !flip; draw(); auto(); } };
       $$('[data-g]').forEach(b => b.onclick = () => grade(+b.dataset.g));
     };
-    const grade = g => {
-      const c = deck[q[i].w]; if (!c) return;
-      if (g) { c.iv = nextIv(c); c.reps++; c.due = Date.now() + c.iv * 864e5; } else { c.reps = 0; c.iv = 0; c.due = Date.now() + 6e5; }
-      c.mod = Date.now(); log[today] = (log[today] || 0) + 1; persist(); i++; flip = sT = sS = false; draw();
+    V.key = e => {
+      const Q = q[i] && cur(); if (e.key === 'z') { undo(); return; }
+      if (Q && Q.m !== 'flip') {
+        if (fb) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); advance(); } }
+        else if (Q.opts && '1234'.includes(e.key) && e.key && Q.opts[+e.key - 1]) { const k = +e.key - 1, ok = Q.opts[k] === q[i].w; fb = { pick: k }; answer(ok, ok ? 3 : 1, ''); }
+        return;
+      }
+      if (e.key === ' ') { e.preventDefault(); flip = !flip; draw(); auto(); } else if (flip && '1234'.includes(e.key) && e.key) grade(+e.key);
+      else if (e.key === 't' && !flip) { sT = true; draw(); } else if (e.key === 's' && !flip) { sS = true; draw(); }
     };
-    V.key = e => { if (e.key === ' ') { e.preventDefault(); flip = !flip; draw(); auto(); } else if (flip && e.key === '1') grade(0); else if (flip && e.key === '2') grade(1);
-                   else if (e.key === 't' && !flip) { sT = true; draw(); } else if (e.key === 's' && !flip) { sS = true; draw(); } };
     draw();
   }
-  home();
+
+  async function setsHome() {
+    $('#app').innerHTML = `${modeBar('sets')}<p class="mut">Loading word lists…</p>`; await ready;
+    const H = hskSets(), lvs = Object.keys(H.levels).map(Number).sort((a, b) => a - b); if (!H.levels[hLv]) hLv = lvs[0];
+    const chip = lv => { const ws = H.levels[lv].topics.flatMap(t => t.lists.flatMap(l => l.words)), st = hstat(ws);
+      return `<button class="t" data-lv="${lv}" aria-pressed="${hLv === lv}">HSK ${lv === 7 ? '7–9' : lv}<small>${st.learned}/${ws.length}</small></button>`; };
+    const card = l => { const st = hstat(l.words), pa = Math.round(st.learned / l.words.length * 100), pb = Math.round((st.started - st.learned) / l.words.length * 100);
+      return `<div class="card hl"><div><b>${esc(l.title)}</b> <span class="mut">${l.words.length} words</span></div><div class="zh mut" style="font-size:1.1rem">${l.words.slice(0, 4).join(' · ')} …</div>
+        <div class="pb2"><i style="width:${pa}%"></i><i class="b" style="width:${pb}%"></i></div><div class="mut">${st.learned} learned · ${st.started - st.learned} in progress</div>
+        <div class="bar" style="margin:6px 0 0"><button class="p" data-study="${l.id}">Study</button>${st.started ? `<button data-reset="${l.id}">Reset</button>` : ''}</div></div>`; };
+    $('#app').innerHTML = `${modeBar('sets')}<p class="mut">Ready-made lists, about 22 words each, grouped by level and topic. Progress here is kept separate from My words.</p>${modeToggles()}
+      <div class="bar">${lvs.map(chip).join('')}</div>
+      ${H.levels[hLv].topics.map(t => `<details ${hLv <= 2 ? 'open' : ''}><summary><b>${esc(t.name)}</b> <span class="mut">${t.count} words · ${t.lists.length} list${t.lists.length > 1 ? 's' : ''}</span></summary><div class="hgrid">${t.lists.map(card).join('')}</div></details>`).join('')}`;
+    $('#app').onclick = e => {
+      if (onTop(e)) return; const lv = e.target.closest('[data-lv]'), st = e.target.closest('[data-study]'), rs = e.target.closest('[data-reset]');
+      if (lv) { hLv = +lv.dataset.lv; setsHome(); }
+      else if (st) { const L = H.byId[st.dataset.study], now = Date.now(), q = L.words.map(hcard).filter(c => c.state === 'new' || c.due <= now).sort((a, b) => (a.state === 'new') - (b.state === 'new') || a.due - b.due);
+        if (!q.length) { toast('Nothing in this list is due right now. Come back later or try another list.'); return; } persist(); review({ store: hdeck, q, end: setsHome }); }
+      else if (rs && confirm('Reset progress for this list? Your My words deck is not affected.')) { H.byId[rs.dataset.reset].words.forEach(w => { if (hdeck[w]) { delete hdeck[w]; tomb['h:' + w] = Date.now(); } }); persist(); setsHome(); }
+    };
+    $('#app').onchange = null; V.key = null;
+  }
+  fcMode === 'sets' ? setsHome() : home();
 }
 
 function vTrans() {
@@ -495,22 +724,25 @@ function vTrans() {
 }
 
 function vSet() {
+  const np = cfg.newPerDay == null ? 15 : cfg.newPerDay;
   const dl = (name, data) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' })); a.download = name; a.click(); };
   $('#app').innerHTML = `<div class="card" style="max-width:640px"><h2 style="margin-top:0">Settings</h2>
   <p class="lab">Theme</p><div class="bar">${['auto', 'light', 'dark'].map(t => `<button class="t" data-th="${t}" aria-pressed="${cfg.theme === t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join('')}</div>
   <p class="lab">Accent colour</p><div class="bar">${ACC.map((a, i) => `<button class="sw" data-ac="${i}" aria-label="${a[0]}" aria-pressed="${cfg.accent === i}" style="background:${a[1]};border:3px solid ${cfg.accent === i ? 'var(--ink)' : 'transparent'}"></button>`).join('')}</div>
   <p class="lab">Flashcard front shows</p><div class="bar"><button class="t" data-fr="simp" aria-pressed="${cfg.front === 'simp'}">Simplified</button><button class="t" data-fr="trad" aria-pressed="${cfg.front === 'trad'}">Traditional</button></div>
+  <p class="lab">New cards per day</p><div class="bar">${[5, 10, 15, 25, 0].map(n => `<button class="t" data-np="${n}" aria-pressed="${np === n}">${n || 'No limit'}</button>`).join('')}</div>
   <p class="lab">Audio</p><div class="bar">${[['auto', 'Auto'], ['device', 'Device voice'], ['online', 'Online voice']].map(([k, n]) => `<button class="t" data-au="${k}" aria-pressed="${aud().mode === k}">${n}</button>`).join('')}</div>
   <div class="bar">${[[0.7, 'Slow'], [0.9, 'Normal'], [1.1, 'Fast']].map(([v, n]) => `<button class="t" data-rate="${v}" aria-pressed="${aud().rate === v}">${n}</button>`).join('')}<button class="t" data-auto aria-pressed="${aud().auto}">Play word when a card is flipped</button><button id="ta">Test audio</button></div>
   <p class="mut">Auto uses your device's Chinese voice and switches to the online voice if the device stays silent (this happens on some iPhones). The online voice needs an internet connection. These choices apply to this device only.</p>
   <p class="lab">Backup</p><div class="bar"><button id="ex">Export deck</button><label class="mut">Import <input type="file" id="im" accept=".json"></label></div>
   <p class="mut">Your deck is stored in this browser. Export a backup now and then, and to move it to another device.</p>
-  <p class="mut">Dictionary: CC-CEDICT (CC BY-SA 4.0). HSK levels: complete-hsk-vocabulary (MIT).</p></div>
+  <p class="mut">Dictionary: CC-CEDICT (CC BY-SA 4.0). HSK levels: complete-hsk-vocabulary (MIT). Example sentences, when installed: Tatoeba (CC BY 2.0 FR).</p></div>
   <div class="card" style="max-width:640px;margin-top:16px"><h2 style="margin-top:0">Sync across devices</h2>
   <p class="mut">Free, using a private GitHub Gist. <a href="https://github.com/settings/tokens/new?scopes=gist&description=Chinese%20Reader" target="_blank" rel="noopener">Create a token</a>, tick only “gist”, and paste it here on each device. It stays in this browser only.</p>
   ${st.token ? '<p>Connected to GitHub.</p>' : '<div class="bar"><input id="tk" type="password" class="inp" placeholder="GitHub token (starts with ghp_)" autocomplete="off" aria-label="GitHub token"><button class="p" id="sv">Connect and sync</button></div>'}
   <div class="bar">${st.token ? '<button class="p" id="sn">Sync now</button><button id="dc">Disconnect</button>' : ''}<span class="mut" id="ss">${st.token ? (st.at ? 'Last sync ' + new Date(st.at).toLocaleString() : 'Not synced yet') : ''}</span></div></div>`;
   $('#app').onclick = e => {
+    const npb = e.target.closest('[data-np]'); if (npb) { cfg.newPerDay = +npb.dataset.np; cfg.at = Date.now(); persist(); vSet(); return; }
     const au = e.target.closest('[data-au],[data-rate],[data-auto]');
     if (au) { if (au.dataset.au) setAud({ mode: au.dataset.au, bad: false }); if (au.dataset.rate) setAud({ rate: +au.dataset.rate }); if ('auto' in au.dataset) setAud({ auto: !aud().auto }); vSet(); return; }
     if (e.target.closest('#ta')) { speak('你好，欢迎使用中文阅读器。'); return; }
@@ -521,13 +753,14 @@ function vSet() {
   if ($('#sv')) $('#sv').onclick = () => { const t = $('#tk').value.trim(); if (!t) { $('#tk').focus(); return; } st = { token: t }; LS.set('sync', st); syncNow().then(() => { if (st.at) vSet(); }); };
   if ($('#sn')) $('#sn').onclick = syncNow;
   if ($('#dc')) $('#dc').onclick = () => { st = {}; LS.set('sync', st); vSet(); };
-  $('#ex').onclick = () => dl('chinese-reader-backup.json', JSON.stringify({ deck, log, cfg, lib }));
-  $('#im').onchange = async e => { try { const d = JSON.parse(await e.target.files[0].text()); deck = Object.assign(deck, d.deck || {}); log = Object.assign(log, d.log || {}); (d.lib || []).forEach(a => { const i = lib.findIndex(x => x.id === a.id); if (i < 0) lib.push(a); else if ((a.mod || 0) > (lib[i].mod || 0)) lib[i] = a; }); persist(); alert('Imported ' + Object.keys(d.deck || {}).length + ' words and ' + (d.lib || []).length + ' texts.'); } catch (x) { alert('That file could not be read.'); } };
+  $('#ex').onclick = () => dl('chinese-reader-backup.json', JSON.stringify({ deck, log, cfg, lib, hdeck }));
+  $('#im').onchange = async e => { try { const d = JSON.parse(await e.target.files[0].text()); deck = Object.assign(deck, d.deck || {}); Object.values(deck).forEach(fsrsInit); hdeck = Object.assign(hdeck, d.hdeck || {}); log = Object.assign(log, d.log || {}); (d.lib || []).forEach(a => { const i = lib.findIndex(x => x.id === a.id); if (i < 0) lib.push(a); else if ((a.mod || 0) > (lib[i].mod || 0)) lib[i] = a; }); persist(); alert('Imported ' + Object.keys(d.deck || {}).length + ' words and ' + (d.lib || []).length + ' texts.'); } catch (x) { alert('That file could not be read.'); } };
 }
 
 /* ---------- boot ---------- */
 document.addEventListener('click', e => {
   const sy = e.target.closest('[data-say]'); if (sy) { say(sy.dataset.say); return; }
+  const am = e.target.closest('[data-addmain]'); if (am) { save(am.dataset.addmain, ''); am.textContent = 'Added to My words ✓'; am.disabled = true; return; }
   if (e.target.closest('[data-back]')) { const g = $('.grid'); if (g) { g.dataset.m = 'list'; window.scrollTo(0, 0); } return; }
   const sv = e.target.closest('[data-save]');
   if (sv && tab === 'dictionary') { save(sv.dataset.save); const b = $('#q'); const e2 = best(sv.dataset.save); $('#ent').innerHTML = entryHTML(e2); return; }
@@ -548,6 +781,6 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyCfg);
 applyCfg(); go(location.hash.slice(1));
 document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow(); });
 if (st.token) syncNow();
-window.CR = { ready, go, levelOf, toSimp, seg, best, rb, deck: () => deck, lib: () => lib, log: () => log, cfg: () => cfg, save, syncNow, persist, tomb: () => tomb,
+window.CR = { ready, go, levelOf, distract, clozeFor, exampleFor, checkPinyin, toSimp, fsrsPlan, fsrsInit, applyGrade, addSent, hskSets, hdeck: () => hdeck, seg, best, rb, deck: () => deck, lib: () => lib, log: () => log, cfg: () => cfg, save, syncNow, persist, tomb: () => tomb,
               set: (k, v) => { cfg[k] = v; cfg.at = Date.now(); persist(); } };
 })();
