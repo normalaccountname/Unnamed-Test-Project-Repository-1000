@@ -556,6 +556,22 @@ function checkPinyin(input, target) {          // 3 = exact, 2 = right sounds bu
   if (key === t) return 3; return tl(key) === tl(t) ? 2 : 1;
 }
 const MODEN = { flip: 'Flip card', listen: 'Listening', mc: 'Multiple choice', pinyin: 'Type the pinyin', cloze: 'Fill in the blank' };
+const SCHED = ['flip', 'listen'], PRACT = ['mc', 'pinyin', 'cloze'];      // SCHED types set when a card is due; PRACT types never change the schedule
+const PLANT = [0, 5, 15, 30, 60, 100, 160, 240, 350, 500, 700, 1000];     // My words reviews needed for each growth stage
+const growth = () => Object.values(deck).reduce((n, c) => n + (c.reps || 0), 0);
+const stageOf = n => PLANT.filter(t => n >= t).length - 1;
+function plantSVG(st) {
+  const h = 6 + st * 13, top = 170 - h; let g = '';
+  if (st === 0) g = '<ellipse cx="100" cy="168" rx="9" ry="5" fill="#8a6a4a"/><ellipse cx="100" cy="164" rx="3.5" ry="2.5" fill="#c9a96a"/>';
+  else {
+    g += `<path d="M100 172 C 98 ${170 - h / 2} 102 ${top + h / 3} 100 ${top}" stroke="#4c8c4a" stroke-width="${3 + st * 0.35}" fill="none" stroke-linecap="round"/>`;
+    for (let k = 1; k <= Math.min(st, 10); k++) { const y = 172 - (k / (Math.min(st, 10) + 1)) * h, left = k % 2, sz = 7 + Math.min(k, 6) * 2.2;
+      g += `<ellipse cx="${100 + (left ? -sz : sz)}" cy="${y}" rx="${sz}" ry="${sz / 2.2}" fill="${k % 3 ? '#6aae5c' : '#5a9c50'}" transform="rotate(${left ? -28 : 28} ${100 + (left ? -sz : sz)} ${y})"/>`; }
+    if (st >= 8) g += `<g><circle cx="100" cy="${top}" r="${6 + (st - 8) * 2}" fill="#e88aa6"/><circle cx="100" cy="${top}" r="3.5" fill="#f6d36b"/></g>`;
+    if (st >= 10) g += `<circle cx="${100 - 26}" cy="${top + 26}" r="6" fill="#f2a65a"/><circle cx="${100 + 24}" cy="${top + 38}" r="6" fill="#e88aa6"/>`;
+  }
+  return `<svg viewBox="0 0 200 215" width="170" height="182" role="img" aria-label="Your plant, growth stage ${st + 1} of ${PLANT.length}"><g class="sway">${g}</g><path d="M62 172 H138 L128 208 H72 Z" fill="#b8704a"/><rect x="58" y="166" width="84" height="10" rx="4" fill="#c98258"/></svg>`;
+}
 
 function vCards() {
   const day = t => { const x = new Date(t); return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); }, today = day(Date.now());
@@ -582,7 +598,9 @@ function vCards() {
     const room = limit === 0 ? Infinity : Math.max(0, limit - all.filter(c => c.first && day(c.first) === today).length);
     return { dueC, news: all.filter(c => c.state === 'new').sort((a, b) => a.added - b.added).slice(0, room) };
   };
-  const modeToggles = () => { const on = cfg.modes && cfg.modes.length ? cfg.modes : ['flip']; return `<p class="lab">Practice types</p><div class="bar">${Object.entries(MODEN).map(([k, n]) => `<button class="t" data-pm="${k}" aria-pressed="${on.includes(k)}">${n}</button>`).join('')}</div><p class="mut" style="margin-top:-6px">Words you have not seen yet are always introduced with a flip card. The other types are then mixed in.</p>`; };
+  const plantCard = () => { const n = growth(), st = stageOf(n), nx = PLANT[st + 1];
+    return `<div class="card plant"><div>${plantSVG(st)}</div><div><p class="lab">Your plant</p><b style="font-size:1.3rem">Stage ${st + 1} of ${PLANT.length}</b><p class="mut" style="margin:4px 0 0">${n} My words reviews${nx ? ` · ${nx - n} more to grow` : ' · fully grown'}</p><div class="pb2" style="margin-top:8px"><i style="width:${nx ? Math.round((n - PLANT[st]) / (nx - PLANT[st]) * 100) : 100}%"></i></div></div></div>`; };
+  const modeToggles = () => { const on = cfg.modes && cfg.modes.length ? cfg.modes : ['flip']; return `<p class="lab">Practice types</p><div class="bar">${Object.entries(MODEN).map(([k, n]) => `<button class="t" data-pm="${k}" aria-pressed="${on.includes(k)}">${n}</button>`).join('')}</div><p class="mut" style="margin-top:-6px">Flip card and Listening decide when a card is due. Multiple choice, Type the pinyin and Fill in the blank are practice only: they follow a card you have just answered and never change its schedule. New words always start with a flip card.</p>`; };
   const modeBar = m => `<div class="bar"><button class="t" data-fc="mine" aria-pressed="${m === 'mine'}">My words</button><button class="t" data-fc="sets" aria-pressed="${m === 'sets'}">HSK sets</button></div>`;
   const onTop = e => { const t = e.target.closest('[data-cm]'); if (t) { co += +t.dataset.cm; home(); return true; } const m = e.target.closest('[data-fc]'); if (m) { fcMode = m.dataset.fc; go('flashcards'); return true; }
     const pm = e.target.closest('[data-pm]'); if (pm) { let on = cfg.modes && cfg.modes.length ? [...cfg.modes] : ['flip']; on = on.includes(pm.dataset.pm) ? on.filter(x => x !== pm.dataset.pm) : [...on, pm.dataset.pm]; cfg.modes = on.length ? on : ['flip']; cfg.at = Date.now(); persist(); fcMode === 'sets' ? setsHome() : home(); return true; } };
@@ -590,25 +608,38 @@ function vCards() {
     const all = Object.values(deck), { dueC, news } = queue(), n = dueC.length + news.length; let streak = 0, d = new Date();
     if (!log[day(d)]) d.setDate(d.getDate() - 1);
     while (log[day(d)]) { streak++; d.setDate(d.getDate() - 1); }
-    $('#app').innerHTML = `${modeBar('mine')}<div class="card"><p class="lab">Ready to review</p><h2 style="margin:0">${dueC.length} due · ${news.length} new</h2><p class="mut">${all.length ? 'Cards you save from the reader or dictionary appear here.' : 'Your deck is empty. Save words from the Read or Dictionary tab.'}</p><button class="p" id="start" ${n ? '' : 'disabled'}>Start review <kbd>Enter</kbd></button></div>${modeToggles()}
-    <div class="dash" style="margin-top:12px">${cal(co)}<div><div class="stats" style="grid-template-columns:1fr 1fr;margin-top:0"><div class="card"><span class="lab">Streak</span><b>${streak} day${streak === 1 ? '' : 's'}</b></div><div class="card"><span class="lab">Words in deck</span><b>${all.length}</b></div><div class="card"><span class="lab">Learning</span><b>${all.filter(c => c.state !== 'review' || c.sta < 21).length}</b></div><div class="card"><span class="lab">Reviewed today</span><b>${log[today] || 0}</b></div></div>${forecast()}</div></div>`;
+    $('#app').innerHTML = `${modeBar('mine')}<div class="card"><p class="lab">Ready to review</p><h2 style="margin:0">${dueC.length} due · ${news.length} new</h2><p class="mut">${all.length ? 'Cards you save from the reader or dictionary appear here.' : 'Your deck is empty. Save words from the Read or Dictionary tab.'}</p><div class="bar"><button class="p" id="start" ${n ? '' : 'disabled'}>Start review <kbd>Enter</kbd></button><button id="prac" ${all.length ? '' : 'disabled'}>Practice endlessly</button></div></div>${modeToggles()}
+    <div class="dash" style="margin-top:12px">${cal(co)}<div>${plantCard()}<div class="stats" style="grid-template-columns:1fr 1fr;margin-top:0"><div class="card"><span class="lab">Streak</span><b>${streak} day${streak === 1 ? '' : 's'}</b></div><div class="card"><span class="lab">Words in deck</span><b>${all.length}</b></div><div class="card"><span class="lab">Learning</span><b>${all.filter(c => c.state !== 'review' || c.sta < 21).length}</b></div><div class="card"><span class="lab">Reviewed today</span><b>${log[today] || 0}</b></div></div>${forecast()}</div></div>`;
     $('#app').onclick = onTop;
+    const pr = $('#prac'); if (pr) pr.onclick = () => review({ store: deck, infinite: true, pool: Object.values(deck), end: home });
     const b = $('#start'); if (b) b.onclick = () => review().catch(err => console.error('review', err)); V.key = e => { if (e.key === 'Enter' && b && !b.disabled) review(); };
   }
   async function review(spec) {
-    await ready; const store = spec ? spec.store : deck, end = spec ? spec.end : home; let q; if (spec) q = spec.q; else { const { dueC, news } = queue(); q = [...dueC, ...news]; }
-    let i = 0, flip = false, sT = false, sS = false, fb = null, hint = false; const hist = [], cache = {};
+    await ready; const inf = !!(spec && spec.infinite), store = spec ? spec.store : deck, g0 = stageOf(growth());
+    const end = () => { if (!spec && stageOf(growth()) > g0) toast('Your plant grew to stage ' + (stageOf(growth()) + 1) + '!'); (spec ? spec.end : home)(); };
+    let q; if (inf) q = []; else if (spec) q = spec.q; else { const { dueC, news } = queue(); q = [...dueC, ...news]; }
+    let i = 0, flip = false, sT = false, sS = false, fb = null, hint = false, pStart = Infinity;
+    const hist = [], cache = {}, pq = [], pset = new Set(), pw = {}, miss = {}, ses = { r: 0, w: 0, s: 0 };
+    const hasPract = () => (cfg.modes || []).some(m => PRACT.includes(m)), isP = () => inf || i >= pStart;
     const auto = () => { if (flip && aud().auto && q[i]) say(q[i].w); };
-    const makeQ = c => {
-      if (c.state === 'new') return { m: 'flip' };
-      const on = cfg.modes && cfg.modes.length ? cfg.modes : ['flip'], pool = on.filter(m => m !== 'cloze' || clozeFor(c)), m = pool[Math.floor(Math.random() * pool.length)] || 'flip';
+    const pick = () => {                                       // endless mode: favour words you missed, never the same word twice in a row
+      const P = spec.pool, prev = q[q.length - 1]; if (P.length < 2) return P[0];
+      const ws = P.map(c => (c === prev ? 0 : 1 + 2 * (miss[c.w] || 0))); let r = Math.random() * ws.reduce((x, y) => x + y, 0);
+      for (let k = 0; k < P.length; k++) { r -= ws[k]; if (r <= 0) return P[k]; } return P[P.length - 1];
+    };
+    const makeQ = (c, practice) => {
+      const on = cfg.modes && cfg.modes.length ? cfg.modes : ['flip'];
+      let pool = practice ? (inf ? on : on.filter(m => PRACT.includes(m))) : on.filter(m => SCHED.includes(m));
+      if (!practice && c.state === 'new') pool = ['flip'];       // an unseen word is introduced, not tested
+      pool = pool.filter(m => m !== 'cloze' || clozeFor(c)); const m = pool[Math.floor(Math.random() * pool.length)] || 'flip';
       if (m === 'mc' || m === 'listen' || m === 'cloze') { const o = distract(c, 3); if (o.length < 2) return { m: 'flip' }; const cz = m === 'cloze' ? clozeFor(c) : null; return { m, opts: shuffle([c.w, ...o]), sent: cz && cz.s, en: cz && cz.en }; }
       return { m };
     };
-    const cur = () => (cache[i] = cache[i] || makeQ(q[i]));
+    const cur = () => (cache[i] = cache[i] || makeQ(q[i], isP()));
     const commit = g => {
       const c = q[i]; if (!c || !store[c.w]) return false; const now = Date.now(), before = JSON.parse(JSON.stringify(c)), back = fsrsPlan(c, now)[g - 1].due - now < 30 * 60e3;
       applyGrade(c, g, now); log[today] = (log[today] || 0) + 1; persist(); if (back) q.push(c);      // cards on a short step come round again in this session
+      if (hasPract() && !pset.has(c.w)) { pset.add(c.w); pq.push(c); }                                 // then a practice question follows
       hist.push({ c, before, back, day: today, i }); return true;
     };
     const restore = h => {
@@ -617,20 +648,27 @@ function vCards() {
     };
     const advance = () => { i++; flip = sT = sS = false; fb = null; hint = false; draw(); };
     const grade = g => { if (commit(g)) advance(); };
-    const undo = () => { const h = hist.pop(); if (!h) return; restore(h); i = h.i; flip = sT = sS = false; fb = null; hint = false; draw(); };
-    const answer = (ok, g, note) => { if (commit(g)) { fb = { ok, g, note, pick: fb && fb.pick }; draw(); } };
+    const tally = (ok, w) => { if (ok) { ses.r++; ses.s++; } else { ses.w++; ses.s = 0; miss[w] = (miss[w] || 0) + 1; } };
+    const pflip = ok => { tally(ok, q[i].w); advance(); };
+    const undo = () => { if (inf || pStart !== Infinity) return; const h = hist.pop(); if (!h) return; restore(h); i = h.i; flip = sT = sS = false; fb = null; hint = false; draw(); };
+    const answer = (ok, g, note) => {
+      const c = q[i];
+      if (isP()) { tally(ok, c.w); if (!ok && !inf && (pw[c.w] = (pw[c.w] || 0) + 1) <= 2) q.push(c); fb = { ok, g, note, pick: fb && fb.pick }; draw(); return; }
+      if (commit(g)) { fb = { ok, g, note, pick: fb && fb.pick }; draw(); }
+    };
     const easy = () => { const h = hist.pop(); if (!h) return; restore(h); commit(4); fb = Object.assign({}, fb, { g: 4 }); draw(); };
+    const topBar = () => `<div class="bar"><button id="end" aria-label="End session">✕</button>${inf ? '' : `<button id="ud" ${hist.length && pStart === Infinity ? '' : 'disabled'}>↶ Undo <kbd>Z</kbd></button>`}<span class="mut">${inf ? `Correct ${ses.r} · Missed ${ses.w} · Streak ${ses.s}` : i >= pStart ? `Practice ${i - pStart + 1} of ${q.length - pStart}` : `Card ${i + 1} of ${Math.min(q.length, pStart)}`}</span></div>`;
+    const tag = c => (isP() ? 'Practice' : c.state === 'new' ? 'New' : c.state === 'learning' ? 'Learning' : 'Review');
     const optHTML = (w, k, Q) => {
       const e = best(w), cls = fb ? (w === q[i].w ? ' ok' : fb.pick === k ? ' no' : '') : '';
       return Q.m === 'listen' ? `<button class="opt${cls}" data-o="${k}" ${fb ? 'disabled' : ''}>${esc((senses(e)[0] || '').slice(0, 70))}</button>`
         : `<button class="opt${cls}" data-o="${k}" ${fb ? 'disabled' : ''}><span class="zh">${cfg.front === 'trad' && e ? e.t : w}</span><small>${e ? esc(pyj(e)) : ''}</small></button>`;
     };
     const quiz = (c, Q) => {
-      const shell = body => `<div class="bar"><button id="end" aria-label="End session">✕</button><button id="ud" ${hist.length ? '' : 'disabled'}>↶ Undo <kbd>Z</kbd></button><span class="mut">Card ${i + 1} of ${q.length}</span></div>
-        <div class="card fc" id="card"><div style="width:100%;display:flex;justify-content:space-between">${c.h ? `<span class="badge">${hsk(c)}</span>` : '<span></span>'}<span class="mut">${MODEN[Q.m]}</span></div>${body}</div>`;
+      const shell = body => `${topBar()}<div class="card fc" id="card"><div style="width:100%;display:flex;justify-content:space-between">${c.h ? `<span class="badge">${hsk(c)}</span>` : '<span></span>'}<span class="mut">${isP() ? 'Practice · ' : ''}${MODEN[Q.m]}</span></div>${body}</div>`;
       const note = `<b class="zh">${c.w}</b> ${esc(c.p)} · ${esc(gloss(c))}`;
-      const feedback = fb ? `<div class="fb ${fb.ok ? 'okb' : 'nob'}"><b>${fb.ok ? (fb.g === 2 ? 'Right sounds, check the tones' : 'Correct') : 'Not quite'}</b><br>${fb.note || note}<br><span class="mut">Next review in ${ivLabel(c.due - Date.now())}</span></div>
-        <div class="bar" style="justify-content:center"><button class="p" id="nx">Next <kbd>Enter</kbd></button>${fb.ok && fb.g === 3 ? '<button id="ez">Mark as easy</button>' : ''}</div>` : '';
+      const feedback = fb ? `<div class="fb ${fb.ok ? 'okb' : 'nob'}"><b>${fb.ok ? (fb.g === 2 ? 'Right sounds, check the tones' : 'Correct') : 'Not quite'}</b><br>${fb.note || note}<br><span class="mut">${isP() ? 'Practice only: your schedule is unchanged.' : 'Next review in ' + ivLabel(c.due - Date.now())}</span></div>
+        <div class="bar" style="justify-content:center"><button class="p" id="nx">Next <kbd>Enter</kbd></button>${fb.ok && fb.g === 3 && !isP() ? '<button id="ez">Mark as easy</button>' : ''}</div>` : '';
       let body = '';
       if (Q.m === 'mc') body = `<p class="lab">Which word means</p><div class="big2">${esc(gloss(c))}</div><div class="opts">${Q.opts.map((w, k) => optHTML(w, k, Q)).join('')}</div>${feedback}`;
       else if (Q.m === 'listen') body = `<p class="lab">Listen, then pick the meaning</p><button class="p" data-say="${esc(c.w)}" style="min-height:64px;padding:0 36px;font-size:1.2rem">▶ Play</button><div class="opts one">${Q.opts.map((w, k) => optHTML(w, k, Q)).join('')}</div>${feedback}`;
@@ -638,7 +676,7 @@ function vCards() {
       else body = `<p class="lab">Type the pinyin</p><div class="big2">${esc(gloss(c))}</div><div class="bar" style="justify-content:center"><button data-say="${esc(c.w)}">▶ Play</button>${hint || fb ? '' : '<button id="hn" class="t">Show character</button>'}</div>${hint || fb ? `<div class="zh big" style="font-size:3.4rem">${cfg.front === 'trad' ? c.t : c.w}</div>` : ''}
         ${fb ? '' : `<input id="pa" class="inp" style="width:100%;font-size:1.3rem;text-align:center" placeholder="e.g. xue2xi2 or xuéxí" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Pinyin"><button class="p" id="ck">Check</button>`}${feedback}`;
       $('#app').innerHTML = shell(body);
-      $('#end').onclick = end; $('#ud').onclick = undo;
+      $('#end').onclick = end; if ($('#ud')) $('#ud').onclick = undo;
       $$('[data-o]').forEach(b => b.onclick = () => { if (fb) return; const k = +b.dataset.o, ok = Q.opts[k] === c.w; fb = { pick: k }; answer(ok, ok ? 3 : 1, ''); });
       if ($('#nx')) $('#nx').onclick = advance; if ($('#ez')) $('#ez').onclick = easy; if ($('#hn')) $('#hn').onclick = () => { hint = true; draw(); };
       const sub = () => { const v = $('#pa').value; if (!v.trim()) return; const r = checkPinyin(v, c.p); answer(r > 1, r === 3 ? 3 : r === 2 ? 2 : 1, r === 1 ? `Your answer: ${esc(v)}<br>${note}` : ''); };
@@ -646,20 +684,22 @@ function vCards() {
       if (Q.m === 'listen' && !fb) say(c.w);
     };
     const draw = () => {
-      if (i >= q.length) { end(); return; }
+      if (inf && i >= q.length) q.push(pick());
+      if (!inf && i >= q.length) { if (pq.length) { pStart = q.length; q.push(...shuffle(pq.splice(0))); } else { end(); return; } }
       const c = q[i], Q = cur(); if (Q.m !== 'flip') { quiz(c, Q); return; }
       const e = best(c.w) || { p: c.p, d: c.d, h: c.h, s: c.w, t: c.t }, front = cfg.front === 'trad' ? c.t : c.w, other = cfg.front === 'trad' ? c.w : c.t;
       const ss = sentsOf(c), ex = ss.length ? null : exampleFor(c.w, c.reps || 0), sen = ss.length ? ss[(c.reps || 0) % ss.length] : ex ? ex[0] : '', now = Date.now(), plan = fsrsPlan(c, now);
       const sentBox = `<div class="art" style="font-size:1.2rem;line-height:2.4;text-align:left">${rb(sen, false)}</div>${ex ? `<p class="mut" style="margin:0;text-align:left">${esc(ex[1])}</p>` : ''}<button data-say="${esc(sen)}" aria-label="Play sentence">Play sentence</button>`;
-      $('#app').innerHTML = `<div class="bar"><button id="end" aria-label="End session">✕</button><button id="ud" ${hist.length ? '' : 'disabled'}>↶ Undo <kbd>Z</kbd></button><span class="mut">Card ${i + 1} of ${q.length}</span></div>
-      <div class="card fc" id="card"><div style="width:100%;display:flex;justify-content:space-between">${c.h ? `<span class="badge">${hsk(c)}</span>` : '<span></span>'}<span class="mut">${c.state === 'new' ? 'New' : c.state === 'learning' ? 'Learning' : 'Review'}</span></div>
+      $('#app').innerHTML = `${topBar()}
+      <div class="card fc" id="card"><div style="width:100%;display:flex;justify-content:space-between">${c.h ? `<span class="badge">${hsk(c)}</span>` : '<span></span>'}<span class="mut">${tag(c)}</span></div>
       <div class="zh big">${front}</div><button data-say="${esc(c.w)}" aria-label="Play word">Play</button>
       ${flip ? `<div style="font-size:1.6rem">${esc(c.p)}</div><div style="width:100%;text-align:left"><ol class="m">${senses(c).map(x => `<li>${esc(x)}</li>`).join('')}</ol></div>${other !== front ? `<div class="zh mut" style="font-size:1.6rem">${other}</div>` : ''}${sen ? sentBox : ''}${spec && !deck[c.w] ? `<button data-addmain="${esc(c.w)}">Add to my words</button>` : ''}`
         : `${sT ? `<div class="zh" style="font-size:2.2rem">${other}</div>` : '<button id="bt" class="t">Show ' + (cfg.front === 'trad' ? 'simplified' : 'traditional') + ' <kbd>T</kbd></button>'}${sen ? (sS ? sentBox : '<button id="bs" class="t">Show in a sentence <kbd>S</kbd></button>') : ''}<span class="mut" style="margin-top:auto">Space to flip</span>`}</div>
-      ${flip ? `<div class="bar grades">${[['Again', 'bad', 1], ['Hard', 't', 2], ['Good', 'p', 3], ['Easy', 't', 4]].map(([n, cl, g]) => `<button class="${cl}" data-g="${g}"><span>${n}</span><small>${ivLabel(plan[g - 1].due - now)}</small><kbd>${g}</kbd></button>`).join('')}</div>` : '<div class="bar" style="justify-content:center"><button id="fl" class="p">Flip card</button></div>'}`;
-      $('#end').onclick = end; $('#ud').onclick = undo; if ($('#bt')) $('#bt').onclick = () => { sT = true; draw(); }; if ($('#bs')) $('#bs').onclick = () => { sS = true; draw(); };
+      ${flip ? (isP() ? `<div class="bar grades"><button class="bad" data-pf="0"><span>Missed</span><small>practice only</small><kbd>1</kbd></button><button class="p" data-pf="1"><span>Got it</span><small>practice only</small><kbd>2</kbd></button></div>`
+        : `<div class="bar grades">${[['Again', 'bad', 1], ['Hard', 't', 2], ['Good', 'p', 3], ['Easy', 't', 4]].map(([n, cl, g]) => `<button class="${cl}" data-g="${g}"><span>${n}</span><small>${ivLabel(plan[g - 1].due - now)}</small><kbd>${g}</kbd></button>`).join('')}</div>`) : '<div class="bar" style="justify-content:center"><button id="fl" class="p">Flip card</button></div>'}`;
+      $('#end').onclick = end; if ($('#ud')) $('#ud').onclick = undo; if ($('#bt')) $('#bt').onclick = () => { sT = true; draw(); }; if ($('#bs')) $('#bs').onclick = () => { sS = true; draw(); };
       if ($('#fl')) $('#fl').onclick = () => { flip = true; draw(); auto(); }; $('#card').onclick = e => { if (!e.target.closest('button')) { flip = !flip; draw(); auto(); } };
-      $$('[data-g]').forEach(b => b.onclick = () => grade(+b.dataset.g));
+      $$('[data-g]').forEach(b => b.onclick = () => grade(+b.dataset.g)); $$('[data-pf]').forEach(b => b.onclick = () => pflip(b.dataset.pf === '1'));
     };
     V.key = e => {
       const Q = q[i] && cur(); if (e.key === 'z') { undo(); return; }
@@ -668,7 +708,9 @@ function vCards() {
         else if (Q.opts && '1234'.includes(e.key) && e.key && Q.opts[+e.key - 1]) { const k = +e.key - 1, ok = Q.opts[k] === q[i].w; fb = { pick: k }; answer(ok, ok ? 3 : 1, ''); }
         return;
       }
-      if (e.key === ' ') { e.preventDefault(); flip = !flip; draw(); auto(); } else if (flip && '1234'.includes(e.key) && e.key) grade(+e.key);
+      if (e.key === ' ') { e.preventDefault(); flip = !flip; draw(); auto(); }
+      else if (flip && isP() && '12'.includes(e.key) && e.key) pflip(e.key === '2');
+      else if (flip && !isP() && '1234'.includes(e.key) && e.key) grade(+e.key);
       else if (e.key === 't' && !flip) { sT = true; draw(); } else if (e.key === 's' && !flip) { sS = true; draw(); }
     };
     draw();
@@ -677,23 +719,34 @@ function vCards() {
   async function setsHome() {
     $('#app').innerHTML = `${modeBar('sets')}<p class="mut">Loading word lists…</p>`; await ready;
     const H = hskSets(), lvs = Object.keys(H.levels).map(Number).sort((a, b) => a - b); if (!H.levels[hLv]) hLv = lvs[0];
-    const chip = lv => { const ws = H.levels[lv].topics.flatMap(t => t.lists.flatMap(l => l.words)), st = hstat(ws);
-      return `<button class="t" data-lv="${lv}" aria-pressed="${hLv === lv}">HSK ${lv === 7 ? '7–9' : lv}<small>${st.learned}/${ws.length}</small></button>`; };
-    const card = l => { const st = hstat(l.words), pa = Math.round(st.learned / l.words.length * 100), pb = Math.round((st.started - st.learned) / l.words.length * 100);
+    const now = Date.now(), all = Object.values(hdeck), started = all.filter(c => c.state !== 'new'), dueC = started.filter(c => c.due <= now).sort((x, y) => x.due - y.due);
+    const learned = all.filter(c => c.state === 'review' && c.sta >= 7).length, lname = lv => 'HSK ' + (lv === 7 ? '7–9' : lv);
+    const bar = st => `<span class="pb2"><i style="width:${st.pa}%"></i><i class="b" style="width:${st.pb}%"></i></span>`;
+    const stat = ws => { const st = hstat(ws); return Object.assign(st, { pa: Math.round(st.learned / ws.length * 100), pb: Math.round((st.started - st.learned) / ws.length * 100) }); };
+    const lvCard = lv => { const ws = H.levels[lv].topics.flatMap(t => t.lists.flatMap(l => l.words)), st = stat(ws);
+      return `<button class="card lvc2" data-lv="${lv}" aria-pressed="${hLv === lv}"><b>${lname(lv)}</b>${bar(st)}<small>${st.learned} of ${ws.length} learned</small></button>`; };
+    const card = l => { const st = stat(l.words);
       return `<div class="card hl"><div><b>${esc(l.title)}</b> <span class="mut">${l.words.length} words</span></div><div class="zh mut" style="font-size:1.1rem">${l.words.slice(0, 4).join(' · ')} …</div>
-        <div class="pb2"><i style="width:${pa}%"></i><i class="b" style="width:${pb}%"></i></div><div class="mut">${st.learned} learned · ${st.started - st.learned} in progress</div>
-        <div class="bar" style="margin:6px 0 0"><button class="p" data-study="${l.id}">Study</button>${st.started ? `<button data-reset="${l.id}">Reset</button>` : ''}</div></div>`; };
-    $('#app').innerHTML = `${modeBar('sets')}<p class="mut">Ready-made lists, about 22 words each, grouped by level and topic. Progress here is kept separate from My words.</p>${modeToggles()}
-      <div class="bar">${lvs.map(chip).join('')}</div>
+        ${bar(st)}<div class="mut">${st.learned} learned · ${st.started - st.learned} in progress</div>
+        <div class="bar" style="margin:6px 0 0"><button class="p" data-study="${l.id}">Study</button><button data-prac="${l.id}">Practice</button>${st.started ? `<button data-reset="${l.id}" aria-label="Reset ${esc(l.title)}">Reset</button>` : ''}</div></div>`; };
+    $('#app').innerHTML = `${modeBar('sets')}
+      <div class="card"><p class="lab">HSK sets</p><h2 style="margin:0">${dueC.length} due to review</h2><p class="mut">${learned} words learned · ${started.length} started. Progress here is kept separate from My words.</p>
+        <div class="bar"><button class="p" id="rv" ${dueC.length ? '' : 'disabled'}>Review due words <kbd>Enter</kbd></button><button id="pa" ${started.length ? '' : 'disabled'}>Practice started words</button></div></div>
+      ${modeToggles()}
+      <p class="lab">Levels</p><div class="lvgrid">${lvs.map(lvCard).join('')}</div>
+      <h2 style="margin:20px 0 4px">${lname(hLv)}</h2><p class="mut" style="margin-top:0">Lists of about 22 words, grouped by topic. Study teaches a list and schedules its words; Practice is endless and never changes a schedule.</p>
       ${H.levels[hLv].topics.map(t => `<details ${hLv <= 2 ? 'open' : ''}><summary><b>${esc(t.name)}</b> <span class="mut">${t.count} words · ${t.lists.length} list${t.lists.length > 1 ? 's' : ''}</span></summary><div class="hgrid">${t.lists.map(card).join('')}</div></details>`).join('')}`;
     $('#app').onclick = e => {
-      if (onTop(e)) return; const lv = e.target.closest('[data-lv]'), st = e.target.closest('[data-study]'), rs = e.target.closest('[data-reset]');
+      if (onTop(e)) return; const lv = e.target.closest('[data-lv]'), st = e.target.closest('[data-study]'), pr = e.target.closest('[data-prac]'), rs = e.target.closest('[data-reset]');
       if (lv) { hLv = +lv.dataset.lv; setsHome(); }
-      else if (st) { const L = H.byId[st.dataset.study], now = Date.now(), q = L.words.map(hcard).filter(c => c.state === 'new' || c.due <= now).sort((a, b) => (a.state === 'new') - (b.state === 'new') || a.due - b.due);
-        if (!q.length) { toast('Nothing in this list is due right now. Come back later or try another list.'); return; } persist(); review({ store: hdeck, q, end: setsHome }); }
+      else if (e.target.closest('#rv')) { persist(); review({ store: hdeck, q: dueC, end: setsHome }); }
+      else if (e.target.closest('#pa')) review({ store: hdeck, infinite: true, pool: started, end: setsHome });
+      else if (st) { const L = H.byId[st.dataset.study], t = Date.now(), q = L.words.map(hcard).filter(c => c.state === 'new' || c.due <= t).sort((a, b) => (a.state === 'new') - (b.state === 'new') || a.due - b.due);
+        if (!q.length) { toast('Nothing in this list is due right now. Try Practice, or another list.'); return; } persist(); review({ store: hdeck, q, end: setsHome }); }
+      else if (pr) { const pool = H.byId[pr.dataset.prac].words.map(hcard); persist(); review({ store: hdeck, infinite: true, pool, end: setsHome }); }
       else if (rs && confirm('Reset progress for this list? Your My words deck is not affected.')) { H.byId[rs.dataset.reset].words.forEach(w => { if (hdeck[w]) { delete hdeck[w]; tomb['h:' + w] = Date.now(); } }); persist(); setsHome(); }
     };
-    $('#app').onchange = null; V.key = null;
+    $('#app').onchange = null; V.key = e => { if (e.key === 'Enter' && dueC.length) $('#rv').click(); };
   }
   fcMode === 'sets' ? setsHome() : home();
 }
