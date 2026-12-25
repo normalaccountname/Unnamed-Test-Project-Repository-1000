@@ -560,6 +560,10 @@ const SCHED = ['flip', 'listen'], PRACT = ['mc', 'pinyin', 'cloze'];      // SCH
 const PLANT = [0, 5, 15, 30, 60, 100, 160, 240, 350, 500, 700, 1000];     // My words reviews needed for each growth stage
 const growth = () => Object.values(deck).reduce((n, c) => n + (c.reps || 0), 0);
 const stageOf = n => PLANT.filter(t => n >= t).length - 1;
+const flameSVG = n => {                      // the flame grows and glows with the streak; grey when the streak is 0
+  const on = n > 0, sz = n >= 30 ? 38 : n >= 7 ? 34 : 30;
+  return `<span class="flame${on ? ' on' : ''}" aria-hidden="true"><svg width="${sz}" height="${sz}" viewBox="0 0 24 24"><path d="M12.4 1.5c.5 3.4-1.4 5-3 7.2C7.6 11.2 6.5 13 6.5 15.4a5.5 5.5 0 0 0 11 0c0-2.4-1.1-4-2.3-5.6-.3 1.5-.9 2.4-1.9 3 .4-3.5-.1-7.4-1.0-11.3z" fill="${on ? '#F2711C' : '#B9B6AE'}"/><path d="M12 22.2a3.6 3.6 0 0 1-3.6-3.6c0-1.7 1-2.8 2-3.9.5-.6 1-1.3 1.1-2.2 1.9 1.3 4.1 3 4.1 6.1a3.6 3.6 0 0 1-3.6 3.6z" fill="${on ? '#FFC53D' : '#D6D3CB'}"/></svg></span>`;
+};
 function plantSVG(st) {
   const h = 6 + st * 13, top = 170 - h; let g = '';
   if (st === 0) g = '<ellipse cx="100" cy="168" rx="9" ry="5" fill="#8a6a4a"/><ellipse cx="100" cy="164" rx="3.5" ry="2.5" fill="#c9a96a"/>';
@@ -570,7 +574,7 @@ function plantSVG(st) {
     if (st >= 8) g += `<g><circle cx="100" cy="${top}" r="${6 + (st - 8) * 2}" fill="#e88aa6"/><circle cx="100" cy="${top}" r="3.5" fill="#f6d36b"/></g>`;
     if (st >= 10) g += `<circle cx="${100 - 26}" cy="${top + 26}" r="6" fill="#f2a65a"/><circle cx="${100 + 24}" cy="${top + 38}" r="6" fill="#e88aa6"/>`;
   }
-  return `<svg viewBox="0 0 200 215" width="170" height="182" role="img" aria-label="Your plant, growth stage ${st + 1} of ${PLANT.length}"><g class="sway">${g}</g><path d="M62 172 H138 L128 208 H72 Z" fill="#b8704a"/><rect x="58" y="166" width="84" height="10" rx="4" fill="#c98258"/></svg>`;
+  return `<svg viewBox="0 0 200 215" width="150" height="161" role="img" aria-label="Your plant, growth stage ${st + 1} of ${PLANT.length}"><g class="sway">${g}</g><path d="M62 172 H138 L128 208 H72 Z" fill="#b8704a"/><rect x="58" y="166" width="84" height="10" rx="4" fill="#c98258"/></svg>`;
 }
 
 function vCards() {
@@ -590,7 +594,7 @@ function vCards() {
   const forecast = () => {
     const v = [...Array(7)].map((_, i) => { const x = new Date(); x.setDate(x.getDate() + i); const k = day(x);
       return [i ? x.toLocaleString('en', { weekday: 'short' }) : 'Today', Object.values(deck).filter(c => c.state !== 'new' && (i ? day(c.due) === k : c.due <= Date.now() || day(c.due) === k)).length]; }), mx = Math.max(1, ...v.map(a => a[1]));
-    return `<div class="card"><p class="lab">Due over the next 7 days</p><div style="display:flex;gap:8px;align-items:flex-end;height:150px">${v.map(([l, n], i) => `<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px"><b>${n}</b><div style="width:100%;max-width:36px;height:${Math.max(4, n / mx * 90)}px;border-radius:8px 8px 3px 3px;background:${i ? 'color-mix(in srgb,var(--ac) 45%,var(--card))' : 'var(--ac)'}"></div><span class="mut">${l}</span></div>`).join('')}</div></div>`;
+    return `<div class="card"><p class="lab">Due over the next 7 days</p><div style="display:flex;gap:8px;align-items:flex-end;height:150px">${v.map(([l, n], i) => `<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px"><b>${n}</b><div style="width:100%;max-width:64px;height:${Math.max(4, n / mx * 90)}px;border-radius:8px 8px 3px 3px;background:${i ? 'color-mix(in srgb,var(--ac) 45%,var(--card))' : 'var(--ac)'}"></div><span class="mut">${l}</span></div>`).join('')}</div></div>`;
   };
   const queue = () => {
     const now = Date.now(), all = Object.values(deck), limit = cfg.newPerDay == null ? 15 : cfg.newPerDay;   // 0 = no limit
@@ -599,7 +603,7 @@ function vCards() {
     return { dueC, news: all.filter(c => c.state === 'new').sort((a, b) => a.added - b.added).slice(0, room) };
   };
   const plantCard = () => { const n = growth(), st = stageOf(n), nx = PLANT[st + 1];
-    return `<div class="card plant"><div>${plantSVG(st)}</div><div><p class="lab">Your plant</p><b style="font-size:1.3rem">Stage ${st + 1} of ${PLANT.length}</b><p class="mut" style="margin:4px 0 0">${n} My words reviews${nx ? ` · ${nx - n} more to grow` : ' · fully grown'}</p><div class="pb2" style="margin-top:8px"><i style="width:${nx ? Math.round((n - PLANT[st]) / (nx - PLANT[st]) * 100) : 100}%"></i></div></div></div>`; };
+    return `<div class="card plant"><div class="terra">${plantSVG(st)}</div><div><p class="lab">Your plant</p><b style="font-size:1.3rem">Stage ${st + 1} of ${PLANT.length}</b><p class="mut" style="margin:4px 0 0">${n} My words reviews${nx ? ` · ${nx - n} more to grow` : ' · fully grown'}</p><div class="pb2" style="margin-top:8px"><i style="width:${nx ? Math.round((n - PLANT[st]) / (nx - PLANT[st]) * 100) : 100}%"></i></div></div></div>`; };
   const modeToggles = () => { const on = cfg.modes && cfg.modes.length ? cfg.modes : ['flip']; return `<p class="lab">Practice types</p><div class="bar">${Object.entries(MODEN).map(([k, n]) => `<button class="t" data-pm="${k}" aria-pressed="${on.includes(k)}">${n}</button>`).join('')}</div><p class="mut" style="margin-top:-6px">Flip card and Listening decide when a card is due. Multiple choice, Type the pinyin and Fill in the blank are practice only: they follow a card you have just answered and never change its schedule. New words always start with a flip card.</p>`; };
   const modeBar = m => `<div class="bar"><button class="t" data-fc="mine" aria-pressed="${m === 'mine'}">My words</button><button class="t" data-fc="sets" aria-pressed="${m === 'sets'}">HSK sets</button></div>`;
   const onTop = e => { const t = e.target.closest('[data-cm]'); if (t) { co += +t.dataset.cm; home(); return true; } const m = e.target.closest('[data-fc]'); if (m) { fcMode = m.dataset.fc; go('flashcards'); return true; }
@@ -609,7 +613,7 @@ function vCards() {
     if (!log[day(d)]) d.setDate(d.getDate() - 1);
     while (log[day(d)]) { streak++; d.setDate(d.getDate() - 1); }
     $('#app').innerHTML = `${modeBar('mine')}<div class="card"><p class="lab">Ready to review</p><h2 style="margin:0">${dueC.length} due · ${news.length} new</h2><p class="mut">${all.length ? 'Cards you save from the reader or dictionary appear here.' : 'Your deck is empty. Save words from the Read or Dictionary tab.'}</p><div class="bar"><button class="p" id="start" ${n ? '' : 'disabled'}>Start review <kbd>Enter</kbd></button><button id="prac" ${all.length ? '' : 'disabled'}>Practice endlessly</button></div></div>${modeToggles()}
-    <div class="dash" style="margin-top:12px">${cal(co)}<div>${plantCard()}<div class="stats" style="grid-template-columns:1fr 1fr;margin-top:0"><div class="card"><span class="lab">Streak</span><b>${streak} day${streak === 1 ? '' : 's'}</b></div><div class="card"><span class="lab">Words in deck</span><b>${all.length}</b></div><div class="card"><span class="lab">Learning</span><b>${all.filter(c => c.state !== 'review' || c.sta < 21).length}</b></div><div class="card"><span class="lab">Reviewed today</span><b>${log[today] || 0}</b></div></div>${forecast()}</div></div>`;
+    <div class="dash" style="margin-top:12px">${cal(co)}<div>${plantCard()}<div class="stats" style="grid-template-columns:1fr 1fr"><div class="card"><span class="lab">Streak</span><b>${streak} day${streak === 1 ? '' : 's'}${flameSVG(streak)}</b></div><div class="card"><span class="lab">Words in deck</span><b>${all.length}</b></div><div class="card"><span class="lab">Learning</span><b>${all.filter(c => c.state !== 'review' || c.sta < 21).length}</b></div><div class="card"><span class="lab">Reviewed today</span><b>${log[today] || 0}</b></div></div></div></div><div style="margin-top:14px">${forecast()}</div>`;
     $('#app').onclick = onTop;
     const pr = $('#prac'); if (pr) pr.onclick = () => review({ store: deck, infinite: true, pool: Object.values(deck), end: home });
     const b = $('#start'); if (b) b.onclick = () => review().catch(err => console.error('review', err)); V.key = e => { if (e.key === 'Enter' && b && !b.disabled) review(); };
@@ -834,6 +838,6 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyCfg);
 applyCfg(); go(location.hash.slice(1));
 document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow(); });
 if (st.token) syncNow();
-window.CR = { ready, go, levelOf, distract, clozeFor, exampleFor, checkPinyin, toSimp, fsrsPlan, fsrsInit, applyGrade, addSent, hskSets, hdeck: () => hdeck, seg, best, rb, deck: () => deck, lib: () => lib, log: () => log, cfg: () => cfg, save, syncNow, persist, tomb: () => tomb,
+window.CR = { ready, go, plantSVG, flameSVG, levelOf, distract, clozeFor, exampleFor, checkPinyin, toSimp, fsrsPlan, fsrsInit, applyGrade, addSent, hskSets, hdeck: () => hdeck, seg, best, rb, deck: () => deck, lib: () => lib, log: () => log, cfg: () => cfg, save, syncNow, persist, tomb: () => tomb,
               set: (k, v) => { cfg[k] = v; cfg.at = Date.now(); persist(); } };
 })();

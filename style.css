@@ -110,3 +110,11 @@ details{margin:6px 0}summary{cursor:pointer;padding:10px 4px;font-size:1.05rem}[
 .sway{transform-origin:100px 172px;animation:sway 5s ease-in-out infinite}@keyframes sway{0%,100%{transform:rotate(-1.2deg)}50%{transform:rotate(1.2deg)}}
 @media(prefers-reduced-motion:reduce){.sway{animation:none}}
 summary b{font-size:1.05rem}details{border-top:1px solid var(--ln)}
+
+.dash{align-items:stretch}.dash>div:last-child{display:flex;flex-direction:column;gap:14px}
+.dash .stats{flex:1;grid-auto-rows:1fr;margin:0}.dash .stats .card{display:flex;flex-direction:column;justify-content:center}
+.plant{margin:0;align-items:center}.terra{width:150px;height:178px;flex:none;border-radius:24px;overflow:hidden;display:flex;align-items:flex-end;justify-content:center;border:1px solid var(--ln);background:linear-gradient(180deg,#dbeaf5 0%,#eaf4e6 72%,#cfe3c3 100%)}
+[data-t=dark] .terra{background:linear-gradient(180deg,#24324a 0%,#26382f 72%,#2c4631 100%)}
+.flame{display:inline-block;vertical-align:-5px;margin-left:8px}.flame svg{display:block;transform-origin:50% 92%}.flame.on svg{filter:drop-shadow(0 2px 6px rgba(242,113,28,.45));animation:flick 1.7s ease-in-out infinite}
+@keyframes flick{0%,100%{transform:scale(1,1) rotate(-1.5deg)}50%{transform:scale(1.04,1.08) rotate(1.5deg)}}
+@media(prefers-reduced-motion:reduce){.flame.on svg{animation:none}}
